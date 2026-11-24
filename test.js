@@ -1219,3 +1219,42 @@ test("ChatGPT catalog keeps observed titles and merges numeric timestamps throug
   }
   assert.equal(raw.dirs.has("events"), false);
 });
+
+test("Claude list pages archive titles separately from native trees, scoped to the URL organization", async () => {
+  const h = await workerHarness();
+  h.values.claudeBackupEnabled = true;
+  const org = crypto.randomUUID();
+  const otherOrg = crypto.randomUUID();
+  const temporary = crypto.randomUUID();
+  const path = (org) => `/api/organizations/${org}/chat_conversations_v2`;
+  const stamp = (seconds) => new Date(seconds * 1000).toISOString();
+  const archivePage = async (org, title, seconds, status = 200) => {
+    const page = { data: [
+      { uuid: h.id, ...(title !== undefined && { name: title }), updated_at: stamp(seconds), summary: "private summary" },
+      { uuid: temporary, name: "temporary title", updated_at: stamp(seconds), is_temporary: true },
+      { uuid: "invalid", name: "invalid title", updated_at: stamp(seconds) },
+    ], has_more: true };
+    const response = new Response(JSON.stringify(page), { status, headers: { "content-type": "application/json" } });
+    const hook = await captureHarness(() => Promise.resolve(response), `https://claude.ai/chat/${h.id}`);
+    assert.deepEqual(await (await hook.context.fetch(`${path(org)}?offset=30`)).json(), page);
+    const records = await hook.done();
+    assert.doesNotMatch(JSON.stringify(records), /private summary|temporary title|invalid title/);
+    for (const record of records) await h.api.receiveChatgptCapture({ ...record, organizationId: otherOrg }, { tab: { id: 1 } }, "claude");
+    assert.equal((await h.api.serialBackup(() => h.api.flushChatgptCaptures(false, "claude"))).pending, 0);
+  };
+  await archivePage(org, "original title", 1);
+  await archivePage(org, "renamed title", 2);
+  await archivePage(org, "stale title", 1);
+  await archivePage(org, undefined, 3);
+  await archivePage(org, "failed response title", 4, 500);
+  await archivePage(otherOrg, "other organization title", 1);
+  const root = h.root.dirs.get("claude-raw");
+  assert.deepEqual(JSON.parse(root.dirs.get(org).files.get("catalog.json")), {
+    [h.id]: { updateTime: 2000, title: "renamed title" },
+  });
+  assert.deepEqual(JSON.parse(root.dirs.get(otherOrg).files.get("catalog.json")), {
+    [h.id]: { updateTime: 1000, title: "other organization title" },
+  });
+  assert.equal(root.dirs.has("events"), false);
+  assert.equal(root.dirs.get(org).files.has(`${h.id}.json`), false);
+});

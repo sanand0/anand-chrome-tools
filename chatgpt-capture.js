@@ -34,11 +34,12 @@
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url, location.href);
     if (url.origin !== location.origin) return null;
     const path = url.pathname;
-    const catalog = SITE === "chatgpt" && path === "/backend-api/conversations";
+    const catalog = SITE === "chatgpt" ? path === "/backend-api/conversations" :
+      /^\/api\/organizations\/[0-9a-f-]{36}\/chat_conversations_v2$/i.test(path);
     // Observe only allowed conversation data and a metadata-only list projection.
     if (SITE === "chatgpt" && !catalog && !GENERATION_PATH.test(path) &&
       !/^\/backend-api\/conversations?\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[a-z_-]+)?$/i.test(path)) return null;
-    if (SITE === "claude" && !/^\/api\/organizations\/[0-9a-f-]{36}\/chat_conversations\/[0-9a-f-]{36}(?:\/[a-z_-]+)?$/i.test(path) &&
+    if (SITE === "claude" && !catalog && !/^\/api\/organizations\/[0-9a-f-]{36}\/chat_conversations\/[0-9a-f-]{36}(?:\/[a-z_-]+)?$/i.test(path) &&
       !/^\/claudeai-rpc\/anthropic\.bard\.api\.v1alpha\.ConversationService\/(?:StreamTimeline|PerformAction)$/.test(path)) return null;
     const method = String(init?.method ?? input?.method ?? "GET").toUpperCase();
     if (!['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) || (catalog && method !== "GET")) return null;
@@ -153,7 +154,7 @@
       reader = clone.body.getReader();
       readers.add(reader);
       const contentType = response.headers.get("content-type") || "";
-      const binary = SITE === "claude" && /(?:connect\+proto|application\/proto|octet-stream)/i.test(contentType);
+      const binary = SITE === "claude" && !catalog && /(?:connect\+proto|application\/proto|octet-stream)/i.test(contentType);
       emit({ kind: "headers", status: response.status, contentType, ...(binary ? { encoding: "base64" } : {}) });
       const decoder = new TextDecoder();
       const sse = contentType.includes("text/event-stream");
@@ -161,12 +162,17 @@
         if (catalog) {
           catalogBody += text;
           if (final) {
-            const { items } = JSON.parse(catalogBody);
+            const body = JSON.parse(catalogBody);
+            const items = SITE === "claude" ? body.data : body.items;
             if (!Array.isArray(items)) throw new Error("Invalid conversation list");
             append(JSON.stringify(items.flatMap((item) => {
-              const updateTime = Date.parse(item?.update_time) / 1000;
-              return isUUID(item?.id) && Number.isFinite(updateTime) &&
-                !item.is_temporary_chat ? [{ id: item.id, updateTime, title: typeof item.title === "string" ? item.title : null }] : [];
+              const { uuid, name, updated_at, is_temporary } = item || {};
+              const id = SITE === "claude" ? uuid : item?.id;
+              const updateTime = SITE === "claude" ? Date.parse(updated_at) : Date.parse(item?.update_time) / 1000;
+              const title = SITE === "claude" ? name : item?.title;
+              return isUUID(id) && Number.isFinite(updateTime) && !(SITE === "claude" ? is_temporary : item.is_temporary_chat) &&
+                (SITE !== "claude" || (typeof title === "string" && title.trim()))
+                ? [{ id, updateTime, title: typeof title === "string" ? title : null }] : [];
             })));
           }
           return;

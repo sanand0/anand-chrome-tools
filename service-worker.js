@@ -675,7 +675,7 @@ const BACKUP_SITES = {
   chatgpt: { origins: ["https://chatgpt.com"], snapshot: chatgptSnapshot,
     route: /^\/backend-api\/(?:f\/)?conversations?(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[a-z_-]+)?)?$/i },
   claude: { origins: ["https://claude.ai", "https://claude.com"], snapshot: claudeSnapshot,
-    route: /^\/(?:api\/organizations\/[0-9a-f-]{36}\/chat_conversations\/[0-9a-f-]{36}(?:\/[a-z_-]+)?|local\/claude-conversation-store\/trees\/[0-9a-f-]{36}\/[0-9a-f-]{36}|claudeai-rpc\/anthropic\.bard\.api\.v1alpha\.ConversationService\/(?:StreamTimeline|PerformAction))$/i },
+    route: /^\/(?:api\/organizations\/[0-9a-f-]{36}\/(?:chat_conversations_v2|chat_conversations\/[0-9a-f-]{36}(?:\/[a-z_-]+)?)|local\/claude-conversation-store\/trees\/[0-9a-f-]{36}\/[0-9a-f-]{36}|claudeai-rpc\/anthropic\.bard\.api\.v1alpha\.ConversationService\/(?:StreamTimeline|PerformAction))$/i },
 };
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 let backupQueue = Promise.resolve();
@@ -732,13 +732,16 @@ async function configureChatgptCapture(site = "chatgpt") {
   if (scripts.length) await chrome.scripting.registerContentScripts(scripts);
 }
 
-function isChatgptCatalog(record, site) {
-  return site === "chatgpt" && record.method === "GET" && record.path === "/backend-api/conversations";
+function isConversationCatalog(record, site) {
+  return record.method === "GET" && (site === "claude"
+    ? /^\/api\/organizations\/[0-9a-f-]{36}\/chat_conversations_v2$/i.test(record.path)
+    : record.path === "/backend-api/conversations");
 }
 
 function isSnapshotRequest(record, site = "chatgpt") {
+  if (isConversationCatalog(record, site)) return true;
   if (site === "claude") return record.method === "CACHE" || (record.method === "GET" && /\/chat_conversations\/[0-9a-f-]{36}$/i.test(record.path));
-  return isChatgptCatalog(record, site) || record.method === "GET" && /^\/backend-api\/conversations?\/[0-9a-f-]{36}(?:\/messages)?$/i.test(record.path);
+  return record.method === "GET" && /^\/backend-api\/conversations?\/[0-9a-f-]{36}(?:\/messages)?$/i.test(record.path);
 }
 
 async function receiveChatgptCapture(record, sender, site = "chatgpt") {
@@ -806,25 +809,26 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
     const contiguous = records[0].index === 0 && records.every((r, index) => r.index === index);
     if (isSnapshotRequest(first, site) && !end && !includeUnfinished) continue;
     if (isSnapshotRequest(first, site) && !contiguous && !includeUnfinished) continue;
-    if (isChatgptCatalog(first, site)) {
+    if (isConversationCatalog(first, site)) {
       if (end?.complete && contiguous && records.some((r) => r.kind === "headers" && r.status === 200)) {
         let entries;
         try { entries = JSON.parse(records.filter((r) => r.kind === "chunk").map((r) => r.text).join("")); }
         catch { entries = []; }
-        const previous = await readText(root, "catalog.json");
+        const previous = await readText(scopedRoot, "catalog.json");
         const catalog = previous ? JSON.parse(previous) : {};
         let changed = false;
         for (const entry of Array.isArray(entries) ? entries : []) {
           const { id, updateTime, title } = entry || {};
-          if (!UUID.test(id) || !Number.isFinite(updateTime)) continue;
+          if (typeof id !== "string" || !UUID.test(id) || !Number.isFinite(updateTime)) continue;
           const old = catalog[id];
           const oldTime = typeof old === "number" ? old : old?.updateTime ?? -Infinity;
+          if (site === "claude" && (typeof title !== "string" || !title.trim())) continue;
           const nextTitle = typeof title === "string" ? title : old?.title ?? null;
           if (updateTime < oldTime || (updateTime === old?.updateTime && nextTitle === old.title)) continue;
           catalog[id] = { updateTime, title: nextTitle };
           changed = true;
         }
-        if (changed) await writeText(root, "catalog.json", JSON.stringify(catalog));
+        if (changed) await writeText(scopedRoot, "catalog.json", JSON.stringify(catalog));
       }
       await chrome.storage.local.remove(group);
       continue;

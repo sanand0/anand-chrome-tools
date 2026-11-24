@@ -31,19 +31,20 @@ The extension can save structured ChatGPT and Claude conversations to your local
 
 1. Reload the updated extension and open **Settings**. Choose a data folder and enable capture under **ChatGPT backups** or **Claude backups** for conversations you are authorized to save. Review the applicable service terms and workspace rules before enabling. [OpenAI Terms of Use](https://openai.com/policies/terms-of-use), [Anthropic Consumer Terms](https://www.anthropic.com/legal/consumer-terms)
 2. Capture attaches to loaded tabs when enabled. Reload a tab to observe responses from the moment the app starts. Open conversations, scroll to load older pages, or visit alternative replies to expose them.
-3. The popup shows each site's pending fragment count and last save. Open **Backup details** to see the last observation and provisional data. Settings shows a freshness notice after six hours without a capture.
+3. The popup shows each site's pending fragment count and last save. Zero pending fragments means the local write queue is empty. Check the raw files for coverage of a specific conversation. Open **Backup details** to see the last observation and provisional data. Settings shows a freshness notice after six hours without a capture.
 
 | File in the data folder | Contents |
 | --- | --- |
 | `chatgpt-raw/<id>.json` or `claude-raw/<org>/<id>.json` | Latest accepted native JSON for that conversation. The first available snapshot may be provisional. |
 | `chatgpt-raw/catalog.json` | Conversation UUIDs mapped to `{updateTime, title}` from list responses already fetched by ChatGPT. An unknown title is `null`. Legacy numeric timestamps are upgraded when an equally recent or newer entry is observed. Use the catalog to spot gaps in saved snapshots. |
+| `claude-raw/<org>/catalog.json` | Conversation UUIDs mapped to `{updateTime, title}` from conversation lists already fetched by Claude. Times are in Unix milliseconds. Claude's cached transcripts can omit titles. Open Claude's chat list and load older entries as needed to capture their titles. |
 | `<id>.backup.json` alongside the snapshot | Coverage (`tree`, `branch`, or `partial`), hash, and source and capture timing. Check coverage before treating a snapshot as complete. |
 | `versions/<id>/<sha256>.json` beneath the same site or organization folder | Every distinct observed native snapshot or page. |
 | `observations/<tab>-<capture>.json` beneath the same site or organization folder | Snapshot provenance and the decision to accept or hold it. |
 | `<site>-raw/events/<tab>-<capture>/<index>.json` | Raw stream, RPC, and provisional response fragments. Join text chunks in numeric order. For binary chunks, Base64-decode each chunk separately and concatenate the bytes. |
 | `<site>-raw/diagnostics/<uuid>.json` | Capture, queue, and filesystem failures. |
 
-The raw folders are separate from the existing rendered ChatGPT archives and official exports. Use one browser profile per backup folder.
+The raw folders are separate from rendered archives and official exports. `claudecli backup` uses the Claude catalog to title its Markdown exports. Use one browser profile per backup folder.
 
 ### Recovery and coverage
 

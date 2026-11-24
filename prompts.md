@@ -1,5 +1,26 @@
 # Prompts
 
+## Improve Claude backup, 24 Nov 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+The title of https://claude.ai/chat/ce126c34-ebf0-4619-a2b6-938787c02a93 is "T3 Code use cases".
+I have re-opened this page multiple times, and verified that Claude backups have zero pending fragments and yet I do not see the string "T3 Code use cases" in the raw files.
+Why is that? Fix this and any related problems.
+
+--- <!-- steering -->
+
+Also ensure that `~/code/scripts/chatcli backup` uses the title.
+
+--- <!-- steering -->
+
+Sorry I meant claudecli not chatcli
+
+<!-- codex resume 01a20cfa-c264-7af3-9e0d-b28954aed1f8 -->
+
 ## Remove annotations, 24 Nov 2026
 
 <!--
