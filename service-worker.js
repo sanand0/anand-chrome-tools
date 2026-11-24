@@ -6,7 +6,6 @@ import {
   getDataDirectory,
   getDirectoryPermission,
   readText,
-  replayAnnotationEvents,
   replayTitleEvents,
   writeText,
 } from "./filesystem.js";
@@ -20,8 +19,6 @@ const {
 const LOG_SYNC_ALARM = "sync-action-logs";
 const RECENT_LOG_MS = 90 * 24 * 60 * 60 * 1000;
 const TITLE_MARKER = "🔸";
-const ANNOTATION_PREFIX = "annotation:";
-const ANNOTATION_SITES = ["gmail", "gcal", "chatgpt", "claude"];
 
 const command = (
   id,
@@ -59,10 +56,6 @@ const COMMANDS = [
     typedCommand: "Title clear",
     repeatable: false,
   }),
-  command("annotate", "Annotate", "Add or edit a next-action note on the hovered or open item", {
-    keywords: ["Note todo next action"],
-    repeatable: false,
-  }),
   command("repeat-last", "Repeat last command", "Run the last successful repeatable palette item again", {
     repeatable: false,
   }),
@@ -80,16 +73,10 @@ const TYPED_COMMANDS = {
 };
 
 chrome.commands.onCommand.addListener(async (name, tab) => {
-  if (!["open-command-palette", "new-tab-right", "annotate"].includes(name)) return;
+  if (!["open-command-palette", "new-tab-right"].includes(name)) return;
   const current =
     tab?.id ? tab : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
   if (!current?.id) return;
-
-  if (name === "annotate") {
-    // Only annotation sites have a receiver; elsewhere the shortcut does nothing.
-    await chrome.tabs.sendMessage(current.id, { type: "open-annotation-editor" }).catch(() => {});
-    return;
-  }
 
   if (name === "new-tab-right") {
     await chrome.tabs.create({
@@ -112,15 +99,16 @@ chrome.commands.onCommand.addListener(async (name, tab) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo.url && !changeInfo.title && changeInfo.status !== "complete") return;
-  void applyStoredTitlePrefix(tabId, tab).catch(() => {});
+  void serialTitleUpdate(() => applyStoredTitlePrefix(tabId, tab)).catch(() => {});
 });
 
-chrome.alarms.onAlarm.addListener((alarm) => {
+chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== LOG_SYNC_ALARM) return;
-  void syncActionLogs().catch((error) => {
+  try {
+    await syncActionLogs();
+  } catch (error) {
     console.warn("Could not sync action logs.", error);
-    void ensureLogSyncAlarm();
-  });
+  }
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -133,7 +121,6 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   await ensureLogSyncAlarm();
-  await injectAnnotationsIntoOpenTabs();
   for (const site of ["chatgpt", "claude"]) await configureChatgptCapture(site).catch((error) => backupError(error, {}, site));
   if (reason !== "install") return;
   const missing = (await chrome.commands.getAll()).filter(({ shortcut }) => !shortcut);
@@ -143,7 +130,9 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  const site = message?.type?.startsWith("claude-") || message?.type?.includes("-claude-") ? "claude" : "chatgpt";
+  const type = message?.type;
+  if (typeof type !== "string") return false;
+  const site = type.startsWith("claude-") || type.includes("-claude-") ? "claude" : "chatgpt";
   if (message?.type === `${site}-capture` || message?.type === `${site}-capture-error`) {
     if (!sender.tab?.id || sender.frameId !== 0 || !BACKUP_SITES[site].origins.some((origin) => sender.url?.startsWith(`${origin}/`))) return false;
     return reply(message.type === `${site}-capture`
@@ -159,13 +148,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "palette-data") return reply(getPaletteData(), sendResponse);
   if (message?.type === "sync-action-logs") return reply(syncActionLogs(), sendResponse);
   if (message?.type === "reload-local-data") return reply(reloadLocalData(), sendResponse);
-  if (message?.type === "save-annotation") {
-    if (!sender.tab?.id) {
-      sendResponse({ ok: false, error: "Annotations can be saved only from a web page." });
-      return false;
-    }
-    return reply(saveAnnotation(message), sendResponse);
-  }
 
   if (message?.type === "execute-typed-command") {
     const tabId = sender.tab?.id;
@@ -199,15 +181,17 @@ function reply(promise, sendResponse) {
 }
 
 async function getPaletteData() {
-  const [tabs, groups, [bookmarkRoot], { usage = {}, logs = [] }] = await Promise.all([
+  const [tabs, groups, [bookmarkRoot], { usage, logs }] = await Promise.all([
     chrome.tabs.query({}),
     chrome.tabGroups.query({}),
     chrome.bookmarks.getTree(),
-    chrome.storage.local.get(["usage", "logs"]),
+    serialLogState(async () => {
+      const { usage = {}, logs = [] } = await chrome.storage.local.get(["usage", "logs"]);
+      const migratedUsage = migrateBookmarkletUsage(usage, logs);
+      if (migratedUsage !== usage) await chrome.storage.local.set({ usage: migratedUsage });
+      return { usage: migratedUsage, logs };
+    }),
   ]);
-
-  const migratedUsage = migrateBookmarkletUsage(usage, logs);
-  if (migratedUsage !== usage) await chrome.storage.local.set({ usage: migratedUsage });
 
   const groupById = new Map(groups.map((group) => [group.id, group]));
   const tabItems = tabs.map((tab) => {
@@ -238,7 +222,7 @@ async function getPaletteData() {
     ...item,
     recentUses: recentUses[usageKey(item)] || 0,
   }));
-  return { items, typedCommandNames: Object.keys(TYPED_COMMANDS), usage: migratedUsage };
+  return { items, typedCommandNames: Object.keys(TYPED_COMMANDS), usage };
 }
 
 async function executeItem(id, tabId, { repeated = false, preserveLast = false } = {}) {
@@ -290,8 +274,7 @@ async function executeTypedCommand(text, tabId, itemId = "") {
     label: text.trim(),
     repeatable: false,
   };
-  const commandFields = command.fields ? await command.fields(parsed, tabId) : {};
-  const fields = { ...commandFields, ...(await actionContextFields(tabId)) };
+  const fields = await actionContextFields(tabId);
 
   try {
     const result = await command.run(parsed, tabId);
@@ -323,35 +306,40 @@ function stripTitleMarker(title) {
   return title.startsWith(TITLE_MARKER) ? title.slice(TITLE_MARKER.length) : title;
 }
 
+let titleUpdates = Promise.resolve();
+function serialTitleUpdate(operation) {
+  const run = titleUpdates.then(operation);
+  titleUpdates = run.catch(() => {});
+  return run;
+}
+
 async function runTitleCommand({ argument, separator }, tabId) {
   if (!argument) throw new Error("Enter a title prefix.");
   const tab = await chrome.tabs.get(tabId);
   const url = tab.url || "";
   if (!/^https?:/i.test(url)) throw new Error("Title works only on ordinary web pages.");
 
-  const { titlePrefixes = {} } = await chrome.storage.local.get(["titlePrefixes"]);
-  const previous = titlePrefixes[url] || "";
   const clear = separator === " " && argument.toLowerCase() === "clear";
   const prefix = clear ? "" : argument;
 
-  if (clear && !previous) return;
-  if (prefix === previous) {
-    await updateTabTitle(tabId, previous, prefix);
-    return;
-  }
-
-  const event = {
-    eventId: crypto.randomUUID(),
-    timestamp: new Date().toISOString(),
-    url,
-    prefix: prefix || null,
-  };
-  await appendSerially(await connectedDirectory(), "titles.jsonl", `${JSON.stringify(event)}\n`);
-
-  if (prefix) titlePrefixes[url] = prefix;
-  else delete titlePrefixes[url];
-  await chrome.storage.local.set({ titlePrefixes });
-  await updateTabTitle(tabId, previous, prefix);
+  return serialTitleUpdate(async () => {
+    const { titlePrefixes = {} } = await chrome.storage.local.get(["titlePrefixes"]);
+    const previous = titlePrefixes[url] || "";
+    if (clear && !previous) return;
+    if (prefix !== previous) {
+      const event = {
+        eventId: crypto.randomUUID(),
+        timestamp: new Date().toISOString(),
+        url,
+        prefix: prefix || null,
+      };
+      await appendText(await connectedDirectory(), "titles.jsonl", `${JSON.stringify(event)}\n`);
+      if (prefix) titlePrefixes[url] = prefix;
+      else delete titlePrefixes[url];
+      await chrome.storage.local.set({ titlePrefixes });
+    }
+    await updateTabTitle(tabId, url, previous, prefix);
+  });
 }
 
 async function repeatLast(item, tabId, fields) {
@@ -421,8 +409,6 @@ async function runItem(item, tabId) {
   if (item.id === "command:copy-current-page") return copyCurrentPage(tabId);
   if (item.id === "command:toggle-github") return toggleGithub(tabId);
   if (item.id === "command:settings") return chrome.runtime.openOptionsPage();
-  // The palette opens the editor itself after closing, so focus lands in the editor.
-  if (item.id === "command:annotate") return { effect: { type: "annotate" } };
   throw new Error(`Unknown command: ${item.label}`);
 }
 
@@ -477,94 +463,46 @@ async function applyStoredTitlePrefix(tabId, tab) {
   const { titlePrefixes = {} } = await chrome.storage.local.get(["titlePrefixes"]);
   const prefix = titlePrefixes[url];
   const decorated = `${TITLE_MARKER}${prefix}`;
-  if (!prefix || (tab.title || "").startsWith(`${decorated}${TITLE_MARKER}`)) return;
-  await updateTabTitle(tabId, "", prefix);
+  const title = tab.title || "";
+  if (prefix ? title.startsWith(`${decorated}${TITLE_MARKER}`) : !title.startsWith(TITLE_MARKER)) return;
+  await updateTabTitle(tabId, url, "", prefix || "");
 }
 
-async function updateTabTitle(tabId, previousPrefix, prefix) {
+async function updateTabTitle(tabId, url, previousPrefix, prefix) {
   await chrome.scripting.executeScript({
     target: { tabId },
-    func: (previous, next, marker) => {
+    func: (expectedUrl, savedPrevious, next, marker) => {
+      if (location.href !== expectedUrl) return;
       let title = document.title;
-      const decoratedPrevious = previous && `${marker}${previous}`;
+      const applied = globalThis.AnandAppliedTitlePrefix;
+      // A same-document navigation can carry the previous URL's title into the new page.
+      const previous = applied || savedPrevious;
+      const decoratedPrevious = previous && `${marker}${previous}${marker} `;
+      if (decoratedPrevious && title.startsWith(decoratedPrevious)) title = title.slice(decoratedPrevious.length);
 
-      if (decoratedPrevious && title.startsWith(decoratedPrevious)) {
-        title = title.slice(decoratedPrevious.length).replace(new RegExp(`^${marker}?\\s*`), "");
-      } else if (previous && title.startsWith(previous)) {
-        // Migrate titles created before the visual marker was introduced.
-        title = title.slice(previous.length).replace(/^\s+/, "");
-      }
+      // The old format had only a leading marker. An unmarked title belongs to the site.
+      const legacyPrefix = !applied && (savedPrevious || next);
+      const legacy = legacyPrefix && `${marker}${legacyPrefix} `;
+      if (legacy && title.startsWith(legacy)) title = title.slice(legacy.length);
 
-      const decoratedNext = next && `${marker}${next}`;
-      if (decoratedNext && !title.startsWith(`${decoratedNext}${marker}`)) {
-        // A matching undecorated prefix may be a title created by an older extension version.
-        title = title.startsWith(decoratedNext) ? `${decoratedNext}${marker} ${title.slice(decoratedNext.length).trimStart()}` : title.startsWith(next) ? `${marker}${next}${marker} ${title.slice(next.length).trimStart()}` : `${decoratedNext}${marker} ${title}`;
+      const decoratedNext = next && `${marker}${next}${marker} `;
+      if (decoratedNext && !title.startsWith(decoratedNext)) {
+        title = decoratedNext + title;
       }
+      globalThis.AnandAppliedTitlePrefix = next || undefined;
       if (title !== document.title) document.title = title;
     },
-    args: [previousPrefix, prefix, TITLE_MARKER],
+    args: [url, previousPrefix, prefix, TITLE_MARKER],
   });
 }
 
-async function saveAnnotation({ site, id, text, label, url, account }) {
-  if (!ANNOTATION_SITES.includes(site) || typeof id !== "string" || !id.startsWith(`${site}:`)) {
-    throw new Error("Unknown annotation item.");
-  }
-  if (id.length > 1000) throw new Error("Annotation item ID is too long.");
-  const note = String(text ?? "").trim();
-  if (note.length > 20_000) throw new Error("Annotation is too long.");
-
-  const key = `${ANNOTATION_PREFIX}${id}`;
-  const { [key]: previous } = await chrome.storage.local.get(key);
-  if ((previous?.text || "") === note) return { unchanged: true };
-
-  // Flat, self-describing events so the file is also a readable to-do history.
-  const event = {
-    eventId: crypto.randomUUID(),
-    timestamp: new Date().toISOString(),
-    site,
-    id,
-    text: note || null,
-    label: String(label ?? "").slice(0, 300),
-    url: String(url ?? ""),
-    ...(account ? { account: String(account) } : {}),
-  };
-  await appendSerially(await connectedDirectory(), "annotations.jsonl", `${JSON.stringify(event)}\n`);
-  if (note) await chrome.storage.local.set({ [key]: { text: note } });
-  else await chrome.storage.local.remove(key);
-  return {};
-}
-
-async function reloadLocalData() {
-  const directory = await getDataDirectory();
-  if (!directory) return { loaded: 0, reason: "no-directory" };
-  if ((await getDirectoryPermission(directory)) !== "granted") {
-    return { loaded: 0, reason: "permission-required" };
-  }
-
-  const titlePrefixes = replayTitleEvents(await readText(directory, "titles.jsonl"));
-  const annotations = replayAnnotationEvents(await readText(directory, "annotations.jsonl"));
-  const stale = Object.keys(await chrome.storage.local.get(null)).filter(
-    (key) => key.startsWith(ANNOTATION_PREFIX) && !(key.slice(ANNOTATION_PREFIX.length) in annotations),
-  );
-  await chrome.storage.local.remove(stale);
-  await chrome.storage.local.set({
-    titlePrefixes,
-    ...Object.fromEntries(
-      Object.entries(annotations).map(([id, text]) => [`${ANNOTATION_PREFIX}${id}`, { text }]),
-    ),
+function reloadLocalData() {
+  return serialTitleUpdate(async () => {
+    const directory = await connectedDirectory();
+    const titlePrefixes = replayTitleEvents(await readText(directory, "titles.jsonl"));
+    await chrome.storage.local.set({ titlePrefixes });
+    return { loaded: Object.keys(titlePrefixes).length };
   });
-  return { loaded: Object.keys(titlePrefixes).length + Object.keys(annotations).length };
-}
-
-// Manifest content scripts reach only newly loaded pages; cover tabs already open on install/reload.
-async function injectAnnotationsIntoOpenTabs() {
-  const [{ matches, js }] = chrome.runtime.getManifest().content_scripts ?? [{}];
-  if (!matches?.length || !js?.length) return;
-  for (const tab of await chrome.tabs.query({ url: matches })) {
-    if (!tab.id || tab.discarded) continue;
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: js }).catch(() => {});
-  }
 }
 
 async function connectedDirectory() {
@@ -573,14 +511,6 @@ async function connectedDirectory() {
     throw new Error("Connect the local data folder in Settings first.");
   }
   return directory;
-}
-
-// One append at a time: concurrent appends to one file could each seek to the same old end.
-let appendQueue = Promise.resolve();
-function appendSerially(directory, filename, text) {
-  const run = appendQueue.then(() => appendText(directory, filename, text));
-  appendQueue = run.catch(() => {});
-  return run;
 }
 
 async function exportLogs() {
@@ -611,17 +541,20 @@ async function exportLogs() {
   };
 }
 
-async function recordRun(
+// Serialize storage updates without holding the queue open during filesystem writes.
+let logState = Promise.resolve();
+function serialLogState(operation) {
+  const run = logState.then(operation);
+  logState = run.catch(() => {});
+  return run;
+}
+
+function recordRun(
   item,
   { status, repeated = false, error = "", saveLast = status === "success" && item.repeatable !== false },
   fields = {},
 ) {
   const now = Date.now();
-  const { logs = [], usage = {}, pendingLogs = [] } = await chrome.storage.local.get([
-    "logs",
-    "usage",
-    "pendingLogs",
-  ]);
   const entry = {
     ...fields,
     eventId: crypto.randomUUID(),
@@ -633,34 +566,59 @@ async function recordRun(
     repeated: Boolean(repeated),
     error,
   };
-  const recentLogs = logs.filter(({ timestamp }) => Date.parse(timestamp) >= now - RECENT_LOG_MS);
-  recentLogs.push(entry);
-  pendingLogs.push(entry);
+  return serialLogState(async () => {
+    const { logs = [], usage = {}, pendingLogs = [] } = await chrome.storage.local.get([
+      "logs",
+      "usage",
+      "pendingLogs",
+    ]);
+    const recentLogs = logs.filter(({ timestamp }) => Date.parse(timestamp) >= now - RECENT_LOG_MS);
+    recentLogs.push(entry);
+    pendingLogs.push(entry);
 
-  const update = { logs: recentLogs, pendingLogs };
-  if (status === "success") {
-    const key = usageKey(item);
-    const previous = usage[key] || {};
-    usage[key] = { count: (Number(previous.count) || 0) + 1, lastUsed: now };
-    update.usage = usage;
-    if (saveLast) update.lastRun = { id: item.id };
-  }
-  await chrome.storage.local.set(update);
-  await ensureLogSyncAlarm();
+    const update = { logs: recentLogs, pendingLogs };
+    if (status === "success") {
+      const key = usageKey(item);
+      const previous = usage[key] || {};
+      usage[key] = { count: (Number(previous.count) || 0) + 1, lastUsed: now };
+      update.usage = usage;
+      if (saveLast) update.lastRun = { id: item.id };
+    }
+    await chrome.storage.local.set(update);
+    await updateLogSyncAlarm(pendingLogs.length).catch(warnLogSyncAlarm);
+  });
 }
 
-async function ensureLogSyncAlarm() {
-  const { pendingLogs = [] } = await chrome.storage.local.get(["pendingLogs"]);
-  if (!pendingLogs.length || (await chrome.alarms.get(LOG_SYNC_ALARM))) return;
-  await chrome.alarms.create(LOG_SYNC_ALARM, { when: nextUtcMidnight() });
+function warnLogSyncAlarm(error) {
+  console.warn("Could not update the action log alarm.", error);
 }
 
-async function syncActionLogs() {
-  const { pendingLogs = [] } = await chrome.storage.local.get(["pendingLogs"]);
-  if (!pendingLogs.length) {
-    await chrome.alarms.clear(LOG_SYNC_ALARM);
-    return { synced: 0 };
+function ensureLogSyncAlarm() {
+  return serialLogState(async () => {
+    const { pendingLogs = [] } = await chrome.storage.local.get(["pendingLogs"]);
+    await updateLogSyncAlarm(pendingLogs.length);
+  }).catch(warnLogSyncAlarm);
+}
+
+async function updateLogSyncAlarm(pendingCount) {
+  if (!pendingCount) await chrome.alarms.clear(LOG_SYNC_ALARM);
+  else if (!await chrome.alarms.get(LOG_SYNC_ALARM)) {
+    await chrome.alarms.create(LOG_SYNC_ALARM, { when: nextUtcMidnight() });
   }
+}
+
+let activeLogSync = null;
+function syncActionLogs() {
+  activeLogSync ??= flushActionLogs().finally(async () => {
+    await ensureLogSyncAlarm();
+    activeLogSync = null;
+  });
+  return activeLogSync;
+}
+
+async function flushActionLogs() {
+  const { pendingLogs = [] } = await chrome.storage.local.get(["pendingLogs"]);
+  if (!pendingLogs.length) return { synced: 0 };
 
   const directory = await getDataDirectory();
   if (!directory) return { synced: 0, reason: "no-directory" };
@@ -673,19 +631,20 @@ async function syncActionLogs() {
 
   for (const [month, entries] of byMonth) {
     const text = `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
-    await appendSerially(directory, `actions-${month}.jsonl`, text);
+    await appendText(directory, `actions-${month}.jsonl`, text);
     synced += entries.length;
 
-    // Re-read before acknowledging so actions recorded during the file write are never dropped.
+    // Acknowledge only the entries in this append under the same lock used to add new entries.
     const written = new Set(entries.map(({ eventId }) => eventId));
-    const { pendingLogs: current = [] } = await chrome.storage.local.get(["pendingLogs"]);
-    await chrome.storage.local.set({
-      pendingLogs: current.filter(({ eventId }) => !written.has(eventId)),
-      lastLogSyncAt: new Date().toISOString(),
+    await serialLogState(async () => {
+      const { pendingLogs: current = [] } = await chrome.storage.local.get(["pendingLogs"]);
+      await chrome.storage.local.set({
+        pendingLogs: current.filter(({ eventId }) => !written.has(eventId)),
+        lastLogSyncAt: new Date().toISOString(),
+      });
     });
   }
 
-  await ensureLogSyncAlarm();
   return { synced };
 }
 
@@ -787,10 +746,11 @@ async function receiveChatgptCapture(record, sender, site = "chatgpt") {
   if (!chatgptBackupEnabled) throw new Error(`${site} backup is disabled.`);
   // The MAIN world and its messages can be forged by the host page. Constrain paths,
   // filenames, sizes and native IDs here; no page message ever grants a new capability.
-  if (!record || !UUID.test(record.captureId) || !Number.isInteger(record.index) || record.index < 0 || record.index > 4096 ||
+  if (!record || typeof record.captureId !== "string" || !UUID.test(record.captureId) ||
+    !Number.isInteger(record.index) || record.index < 0 || record.index > 4096 ||
     !["start", "headers", "chunk", "diagnostic", "end"].includes(record.kind) || !Number.isFinite(record.startedAt) ||
     !["GET", "POST", "PATCH", "DELETE", "PUT", ...(site === "claude" ? ["CACHE"] : [])].includes(record.method) ||
-    !BACKUP_SITES[site].route.test(record.path) ||
+    typeof record.path !== "string" || !BACKUP_SITES[site].route.test(record.path) ||
     JSON.stringify(record).length > 256 * 1024 || (record.kind === "chunk" && (typeof record.text !== "string" || record.text.length > 128 * 1024))) {
     throw new Error(`Invalid ${site} capture record.`);
   }

@@ -4,146 +4,154 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Anand Chrome Tools · Settings</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <style>
       :root {
         color-scheme: light dark;
-        font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font: 14px/1.45 system-ui, sans-serif;
+        --page: light-dark(#f2f5f3, #151b18);
+        --panel: light-dark(#fff, #202823);
+        --text: light-dark(#192820, #edf3ee);
+        --muted: light-dark(#506255, #aabbb0);
+        --line: light-dark(#d6e0d8, #3a4940);
+        --accent: light-dark(#17634e, #a6e5be);
+        --on-accent: light-dark(#fff, #123525);
+        --error: light-dark(#9c2a20, #ffaca5);
       }
-      body {
-        margin: 0;
-        color: light-dark(#242424, #e8e8e8);
-        background: light-dark(#f7f7f7, #181818);
-      }
-      main {
-        box-sizing: border-box;
-        width: min(620px, calc(100% - 32px));
-        margin: 9vh auto;
-      }
-      h1 {
-        margin: 0 0 6px;
-        font-size: 22px;
-        font-weight: 650;
-        letter-spacing: -0.02em;
-      }
-      .intro {
-        margin: 0 0 28px;
-        color: light-dark(#666, #aaa);
-      }
-      section {
-        padding: 20px;
-        background: light-dark(#fff, #222);
-        border: 1px solid light-dark(#ddd, #383838);
-        border-radius: 10px;
-        margin-block-end: 16px;
-      }
-      h2 {
-        margin: 0 0 14px;
-        font-size: 15px;
-      }
-      .directory {
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      :root.popup { width: 376px; }
+      body { margin: 0; color: var(--text); background: var(--page); }
+      main { max-width: 750px; margin: 32px auto; padding: 0 16px; }
+      .popup main { margin: 0; padding: 12px; }
+      header, .heading, .directory, .actions, .brand {
         display: flex;
-        gap: 10px;
-        align-items: baseline;
-      }
-      #directory-name {
-        min-width: 0;
-        overflow: hidden;
-        font-weight: 600;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      #permission {
-        flex: none;
-        color: light-dark(#666, #aaa);
-        font-size: 12px;
-      }
-      .detail {
-        min-height: 42px;
-        margin: 6px 0 18px;
-        color: light-dark(#666, #aaa);
-        font-size: 13px;
-      }
-      .actions {
-        display: flex;
+        align-items: center;
         flex-wrap: wrap;
         gap: 8px;
       }
+      header { justify-content: space-between; margin-bottom: 14px; }
+      .brand img { width: 32px; height: 32px; }
+      h1, h2, p { margin: 0; }
+      h1 { font-size: 18px; letter-spacing: -0.025em; font-weight: 700; }
+      h2 { font-size: 14px; font-weight: 700; }
+      .heading { justify-content: space-between; }
+      section {
+        min-width: 0;
+        padding: 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+      }
+      .providers {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 10px;
+      }
+      @media (max-width: 580px) { .providers { grid-template-columns: 1fr; } }
+      .directory { margin-top: 6px; overflow-wrap: anywhere; }
+      #directory-name { font-weight: 600; }
+      #permission { color: var(--muted); font-size: 12px; }
+      #permission[data-connected="true"] { color: var(--accent); }
+      .meta, .status, .notice { font-size: 12px; }
+      .meta { margin-top: 4px; color: var(--muted); }
+      .notice { margin-top: 7px; color: var(--muted); overflow-wrap: anywhere; }
+      .status { margin: 8px 2px 0; color: var(--muted); }
+      .status:empty { margin: 0; }
+      .error { color: var(--error); }
+      .actions, .backup-save { margin-top: 10px; }
       button {
-        padding: 7px 12px;
-        color: light-dark(#fff, #111);
-        background: light-dark(#222, #eee);
-        border: 0;
-        border-radius: 6px;
-        font: inherit;
+        padding: 6px 10px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        color: var(--text);
+        background: var(--panel);
+        font: 600 12px/1.4 system-ui, sans-serif;
         cursor: pointer;
       }
-      button.secondary {
-        color: inherit;
-        background: transparent;
-        border: 1px solid light-dark(#ccc, #555);
-      }
+      button:hover:not(:disabled) { border-color: var(--accent); }
+      button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+      button.quiet { background: transparent; border-color: transparent; color: var(--muted); }
       button:disabled {
+        color: var(--muted);
+        background: var(--page);
+        border-color: var(--line);
         cursor: default;
-        opacity: 0.45;
       }
-      button:focus-visible {
-        outline: 2px solid Highlight;
+      button:focus-visible, input:focus-visible, summary:focus-visible, a:focus-visible {
+        outline: 2px solid var(--accent);
         outline-offset: 2px;
       }
-      #status {
-        min-height: 21px;
-        margin: 14px 0 0;
-        color: light-dark(#666, #aaa);
-        font-size: 13px;
+      .backup-save { font-variant-numeric: tabular-nums; }
+      .switch { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; }
+      .switch input { margin: 0; accent-color: var(--accent); width: 15px; height: 15px; }
+      details { margin-top: 8px; color: var(--muted); font-size: 12px; }
+      summary { width: fit-content; cursor: pointer; }
+      details p { margin-top: 7px; overflow-wrap: anywhere; }
+      a { color: var(--accent); }
+      @media (forced-colors: active) {
+        button:focus-visible, input:focus-visible, summary:focus-visible, a:focus-visible {
+          outline-color: Highlight;
+        }
       }
-      #status.error {
-        color: light-dark(#a52020, #ff938f);
-      }
-      a { color: light-dark(#245cad, #99bdff); }
-      input[type="checkbox"] { margin-inline-end: 8px; }
-      .error { color: light-dark(#a52020, #ff938f); }
     </style>
   </head>
   <body>
     <main>
-      <h1>Anand Chrome Tools</h1>
-      <p class="intro">Local data settings</p>
-      <section>
-        <h2>Data folder</h2>
-        <div class="directory">
-          <span id="directory-name">No folder selected</span>
+      <header>
+        <div class="brand">
+          <img src="icon.svg" alt="" width="32" height="32" />
+          <h1>Anand Chrome Tools</h1>
+        </div>
+        <button id="open-settings" class="quiet" type="button" hidden>Open in tab</button>
+      </header>
+      <section aria-labelledby="folder-heading">
+        <div class="heading">
+          <h2 id="folder-heading">Data folder</h2>
           <span id="permission"></span>
         </div>
-        <p class="detail" id="detail">
-          Choose a folder to store annotations, page title preferences, and action logs.
-        </p>
+        <p class="directory" id="directory-name">Checking folder…</p>
+        <p class="meta" id="detail"></p>
         <div class="actions">
           <button id="choose" type="button">Choose folder</button>
-          <button id="sync" class="secondary" type="button" disabled>Sync now</button>
-          <button id="disconnect" class="secondary" type="button" disabled>Disconnect</button>
+          <button id="sync" type="button" disabled>Sync action logs</button>
+          <button id="disconnect" class="quiet" type="button" disabled>Disconnect</button>
         </div>
-        <p id="status" role="status" aria-live="polite"></p>
       </section>
-      <section>
-        <h2>ChatGPT backups</h2>
-        <p>Save conversations you browse into <code>chatgpt-raw/</code> in the data folder. Capture stays on this computer and makes no extra ChatGPT requests.</p>
-        <p>Review the <a href="https://openai.com/policies/terms-of-use/" target="_blank" rel="noreferrer">OpenAI Terms of Use</a> and your workspace rules before enabling. The terms prohibit automatic or programmatic extraction of data or Output; passive backups are not explicitly exempted.</p>
-        <label><input id="chatgpt-enable" type="checkbox" />Enable capture for conversations I am authorized to save</label>
-        <p class="detail" id="chatgpt-detail" role="status" aria-live="polite">Capture is off.</p>
-        <div class="actions">
-          <button id="chatgpt-sync" type="button" class="secondary">Save pending backups</button>
-        </div>
-        <p class="detail">Reload existing ChatGPT tabs after enabling. Native snapshots may cover only the active branch; streams, pages and uncertain versions are retained separately. Reopen a conversation to refresh it.</p>
-      </section>
-      <section>
-        <h2>Claude backups</h2>
-        <p>Save native conversation-cache JSON and exact conversation RPC bytes into <code>claude-raw/</code> in the data folder. No extra Claude requests.</p>
-        <p>Review the <a href="https://www.anthropic.com/legal/consumer-terms" target="_blank" rel="noreferrer">Anthropic Consumer Terms</a> and workspace rules. They restrict harvesting and automated access; passive local backups are not explicitly exempted.</p>
-        <label><input id="claude-enable" type="checkbox" />Enable Claude capture for conversations I am authorized to save</label>
-        <p class="detail" id="claude-detail" role="status" aria-live="polite">Capture is off.</p>
-        <div class="actions"><button id="claude-sync" type="button" class="secondary">Save pending backups</button></div>
-        <p class="detail">The cached transcript may omit alternative branches or older messages. Raw RPC data is preserved separately. Linked binary attachments and independent project resources are not downloaded.</p>
-      </section>
+      <p id="status" class="status" role="status"></p>
+      <div class="providers">
+        <section aria-labelledby="chatgpt-heading">
+          <div class="heading">
+            <h2 id="chatgpt-heading">ChatGPT backups</h2>
+            <label class="switch"><input id="chatgpt-enable" type="checkbox" aria-label="Enable ChatGPT capture" disabled />Capture</label>
+          </div>
+          <button id="chatgpt-sync" class="primary backup-save" type="button" disabled>Save pending fragments</button>
+          <p id="chatgpt-last-saved" class="meta" hidden></p>
+          <p id="chatgpt-notice" class="notice" role="status" hidden></p>
+          <details>
+            <summary>Backup details</summary>
+            <p id="chatgpt-detail"></p>
+            <p>Capture saves conversations to <code>chatgpt-raw/</code> locally as you browse, without extra ChatGPT requests. Reload open tabs after enabling.</p>
+            <p>Enable capture only for conversations you are authorized to save. Review the <a href="https://openai.com/policies/terms-of-use/" target="_blank" rel="noreferrer">OpenAI Terms of Use</a> and your workspace rules. Passive backups are not explicitly exempted from extraction restrictions.</p>
+          </details>
+        </section>
+        <section aria-labelledby="claude-heading">
+          <div class="heading">
+            <h2 id="claude-heading">Claude backups</h2>
+            <label class="switch"><input id="claude-enable" type="checkbox" aria-label="Enable Claude capture" disabled />Capture</label>
+          </div>
+          <button id="claude-sync" class="primary backup-save" type="button" disabled>Save pending fragments</button>
+          <p id="claude-last-saved" class="meta" hidden></p>
+          <p id="claude-notice" class="notice" role="status" hidden></p>
+          <details>
+            <summary>Backup details</summary>
+            <p id="claude-detail"></p>
+            <p>Capture saves conversation-cache JSON and raw RPC data to <code>claude-raw/</code> without extra Claude requests. Older messages and alternative replies may be missing from the cache.</p>
+            <p>Enable capture only for conversations you are authorized to save. Review the <a href="https://www.anthropic.com/legal/consumer-terms" target="_blank" rel="noreferrer">Anthropic Consumer Terms</a> and your workspace rules. Passive backups are not explicitly exempted from access restrictions.</p>
+          </details>
+        </section>
+      </div>
     </main>
     <script type="module" src="settings.js"></script>
   </body>

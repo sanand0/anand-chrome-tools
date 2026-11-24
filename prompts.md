@@ -1,5 +1,55 @@
 # Prompts
 
+## Remove annotations, 24 Nov 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=high
+-->
+
+Remove the functionality to annotate websites with actions. This was added to 4 sites:
+
+- mail.google.com
+- chatgpt.com
+- calendar.google.com
+- claude.com
+
+Remove all related functionality and clean up the code.
+
+You are the owner and long-term maintainer of this codebase. Its design is up to you.
+Read this entire project and find everything that’s broken, inconsistent, inefficient, or no longer needed.
+Fix what you’re sure about and list the rest for me to review.
+
+---
+
+Delete notes on disk and browser storage.
+
+---
+
+Choose `~/Documents/data/anand-chrome-tools` as the data folder. It already exists and has data. Make sure there is no data loss, nor duplication or extra information. The settings are open at extension://lfebigipejgonfpoadacchjchnhgilma/settings.html
+
+--- <!-- steering -->
+
+Also enable ChatGPT and Claude backups are on, and the data folder and the permissions survive browser restarts, extension reloads, and new versions.
+
+---
+
+I reloaded https://chatgpt.com/c/6b04d3ed-ca7c-83ec-92b2-3a34afd3eb73 and yet searching for "6b04d3ed-ca7c-83ec-92b2-3a34afd3eb73" in `~/Documents/data/anand-chrome-tools` returns nothing - even though I reloaded the extension, reloaded the page, and saw that there were no pending actions on the extension options.
+
+--- <!-- steering -->
+
+Wait I see it now… Not sure what happened. It wasn't there a minute ago. Did you do something?
+
+---
+
+How often does it currently save to disk, automatically?
+
+---
+
+Add an SVG icon for the extension. Clicking on the pinned extension icon should show a popup with the extension settings - redesign accordingly. I want to make it easy to see the number of pending fragments, e.g. the button could show "Save 20 pending fragments" and be disabled if none are pending.
+
+<!-- codex resume 01a20ac9-ac56-78f0-8782-9b66d035212c -->
+
 ## Fix lingering 🟡 in ChatGPT capture, 20 Nov 2026
 
 <!--

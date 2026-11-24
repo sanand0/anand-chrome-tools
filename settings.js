@@ -7,6 +7,9 @@ import {
   setDataDirectory,
 } from "./filesystem.js";
 
+const inPopup = chrome.extension.getViews({ type: "popup" }).includes(window);
+document.documentElement.classList.toggle("popup", inPopup);
+
 const directoryName = document.querySelector("#directory-name");
 const permissionLabel = document.querySelector("#permission");
 const detail = document.querySelector("#detail");
@@ -14,144 +17,239 @@ const status = document.querySelector("#status");
 const chooseButton = document.querySelector("#choose");
 const syncButton = document.querySelector("#sync");
 const disconnectButton = document.querySelector("#disconnect");
-let directory = null;
+const openSettingsButton = document.querySelector("#open-settings");
+const backups = Object.entries({ chatgpt: "ChatGPT", claude: "Claude" }).map(([site, label]) => ({
+  site, label,
+  enable: document.querySelector(`#${site}-enable`),
+  sync: document.querySelector(`#${site}-sync`),
+  detail: document.querySelector(`#${site}-detail`),
+  lastSaved: document.querySelector(`#${site}-last-saved`),
+  notice: document.querySelector(`#${site}-notice`),
+  pending: null,
+  configuring: false,
+  saving: false,
+}));
 
-for (const [site, label] of [["chatgpt", "ChatGPT"], ["claude", "Claude"]]) {
-  const backupEnable = document.querySelector(`#${site}-enable`);
-  const backupDetail = document.querySelector(`#${site}-detail`);
-  const backupSync = document.querySelector(`#${site}-sync`);
-  backupEnable.addEventListener("change", async () => {
-    backupEnable.disabled = true;
+let directory = null;
+let permission = "checking";
+let pendingActions = 0;
+let lastLogSyncAt;
+let folderBusy = false;
+const number = new Intl.NumberFormat();
+
+openSettingsButton.hidden = !inPopup;
+disconnectButton.hidden = inPopup;
+openSettingsButton.addEventListener("click", openSettings);
+
+for (const backup of backups) {
+  const { site, label, enable, sync } = backup;
+  enable.addEventListener("change", async () => {
+    backup.configuring = true;
+    enable.disabled = true;
     try {
-      const response = await chrome.runtime.sendMessage({ type: `configure-${site}-backup`, enabled: backupEnable.checked });
+      const response = await chrome.runtime.sendMessage({ type: `configure-${site}-backup`, enabled: enable.checked });
       if (!response?.ok) throw new Error(response?.error || "Could not configure backup capture.");
-      setStatus(response.enabled ? `Capture enabled for ${label}.` : "Capture disabled. Existing backups and pending data are retained.");
-    } catch (error) { setStatus(errorMessage(error), true); }
-    backupEnable.disabled = false;
-    await refresh();
+      setStatus(response.enabled ? `${label} capture enabled. Reload any open conversation tabs.` : `${label} capture disabled. Existing backups are retained.`);
+    } catch (error) {
+      setStatus(errorMessage(error), true);
+    } finally {
+      backup.configuring = false;
+      void refreshStatus();
+    }
   });
 
-  backupSync.addEventListener("click", async () => {
-    backupSync.disabled = true;
-    backupDetail.textContent = "Saving pending backups…";
+  sync.addEventListener("click", async () => {
+    backup.saving = true;
+    renderBackupButton(backup);
     try {
-      directory = await getDataDirectory();
-      if (!directory || await getDirectoryPermission(directory, true) !== "granted") throw new Error("Reconnect the data folder first.");
+      const folder = await getDataDirectory();
+      if (!folder || await getDirectoryPermission(folder, !inPopup) !== "granted") {
+        throw new Error("Reconnect the data folder in a Settings tab.");
+      }
       const response = await chrome.runtime.sendMessage({ type: `sync-${site}-backup` });
       if (!response?.ok) throw new Error(response?.error || "Could not save backups.");
-      setStatus("Pending backups saved. Interrupted responses remain provisional.");
-    } catch (error) { setStatus(errorMessage(error), true); }
-    backupSync.disabled = false;
-    await refresh();
+      setStatus(response.pending ? `${number.format(response.pending)} ${label} fragments still pending.` : `${label} pending fragments saved.`);
+    } catch (error) {
+      setStatus(errorMessage(error), true);
+    } finally {
+      await refreshStatus();
+      backup.saving = false;
+      renderBackupButton(backup);
+    }
   });
 }
 
-chooseButton?.addEventListener("click", async () => {
+chooseButton.addEventListener("click", async () => {
+  if (inPopup) return openSettings();
   if (!window.showDirectoryPicker) {
     setStatus("This browser does not support choosing a local folder.", true);
     return;
   }
 
+  await updateFolder(async () => {
+    try {
+      const folder = await window.showDirectoryPicker({ id: "anand-chrome-tools-data", mode: "readwrite" });
+      await setDataDirectory(folder);
+      await reloadTitlePreferences();
+      await syncNow("Folder connected.");
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) throw error;
+    }
+  });
+});
+
+syncButton.addEventListener("click", async () => {
+  if (inPopup && permission !== "granted") return openSettings();
+  await updateFolder(async () => {
+    const folder = await getDataDirectory();
+    if (!folder) throw new Error("Choose a data folder first.");
+    const reconnect = await getDirectoryPermission(folder) !== "granted";
+    if (reconnect) {
+      if (await getDirectoryPermission(folder, !inPopup) !== "granted") {
+        throw new Error("Choose the folder again to restore write access.");
+      }
+      await reloadTitlePreferences();
+    }
+    await syncNow(reconnect ? "Folder reconnected." : "Nothing to sync.");
+  });
+});
+
+disconnectButton.addEventListener("click", () => updateFolder(async () => {
+  await clearDataDirectory();
+  setStatus("Folder disconnected. Pending data remains in browser storage.");
+}));
+
+async function openSettings() {
   try {
-    directory = await window.showDirectoryPicker({
-      id: "anand-chrome-tools-data",
-      mode: "readwrite",
-    });
-    await setDataDirectory(directory);
-    await chrome.runtime.sendMessage({ type: "reload-local-data" });
-    setStatus("Folder connected.");
-    await syncNow();
+    await chrome.runtime.openOptionsPage();
   } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") return;
     setStatus(errorMessage(error), true);
   }
-  await refresh();
-});
-
-syncButton?.addEventListener("click", async () => {
-  await syncNow(true);
-  await refresh();
-});
-
-disconnectButton?.addEventListener("click", async () => {
-  await clearDataDirectory();
-  directory = null;
-  setStatus("Folder disconnected. Pending actions remain in browser storage.");
-  await refresh();
-});
-
-async function refresh() {
-  directory = await getDataDirectory();
-  const { pendingLogs = [], lastLogSyncAt } = await chrome.storage.local.get([
-    "pendingLogs",
-    "lastLogSyncAt",
-  ]);
-  const permission = directory ? await getDirectoryPermission(directory) : "missing";
-
-  directoryName.textContent = directory?.name || "No folder selected";
-  permissionLabel.textContent =
-    permission === "granted" ? "Connected" : permission === "prompt" ? "Reconnect required" : "";
-
-  const pending = pendingLogs.length;
-  const synced = lastLogSyncAt ? ` Last synced ${formatTime(lastLogSyncAt)}.` : "";
-  detail.textContent = directory
-    ? `${pending} pending action${pending === 1 ? "" : "s"}.${synced}`
-    : "Choose a folder to store annotations, page title preferences, and action logs.";
-
-  syncButton.disabled = !directory || !pending;
-  disconnectButton.disabled = !directory;
-  chooseButton.textContent = directory ? "Change folder" : "Choose folder";
-  for (const site of ["chatgpt", "claude"]) await refreshBackup(permission, site);
 }
 
-async function refreshBackup(permission, site) {
-  const backupEnable = document.querySelector(`#${site}-enable`);
-  const backupDetail = document.querySelector(`#${site}-detail`);
-
-  const keys = (await chrome.storage.local.getKeys()).filter((key) => key.startsWith(`${site}-state:`));
-  const states = Object.values(await chrome.storage.local.get(keys));
-  const names = [`${site}BackupEnabled`, `${site}LastObservedAt`, `${site}LastSavedAt`, `${site}BackupError`];
-  const values = await chrome.storage.local.get(names);
-  const [chatgptBackupEnabled, chatgptLastObservedAt, chatgptLastSavedAt, chatgptBackupError] = names.map((key) => values[key]);
-  const pending = (await chrome.storage.local.getKeys()).filter((key) => key.startsWith(`${site}-pending:`)).length;
-  const integrityErrors = states.filter((s) => s.integrityError).length;
-  const provisional = states.filter((s) => s.provisional).length;
-  backupEnable.checked = Boolean(chatgptBackupEnabled);
-  const lines = [chatgptBackupEnabled ? "Capture is on." : "Capture is off.", `${states.length} observed conversations; ${pending} pending fragments.`];
-  if (chatgptLastObservedAt) lines.push(`Last observed ${formatTime(chatgptLastObservedAt)}.`);
-  if (chatgptLastSavedAt) lines.push(`Last saved to folder ${formatTime(chatgptLastSavedAt)}.`);
-  const nativeAt = Math.max(0, ...states.map((state) => state.lastAcceptedAt || 0));
-  if (nativeAt) lines.push(`Latest accepted native JSON ${formatTime(nativeAt)}.`);
-  if (chatgptBackupEnabled && chatgptLastObservedAt && (!nativeAt || chatgptLastObservedAt - nativeAt > 6 * 60 * 60 * 1000)) lines.push("Recent raw data has no recent accepted native snapshot. Reopen a conversation to refresh it.");
-  if (integrityErrors) lines.push(`Backup integrity errors in ${integrityErrors} conversation(s). See README for recovery.`);
-  if (provisional) lines.push(`${provisional} conversation(s) have provisional data.`);
-  if (chatgptBackupEnabled && (!chatgptLastObservedAt || Date.now() - chatgptLastObservedAt > 6 * 60 * 60 * 1000)) lines.push("No recent captures. Reload a conversation tab, browse a conversation, then check again.");
-  if (permission !== "granted" && (chatgptBackupEnabled || pending)) lines.push("Connect or reconnect the data folder; pending data stays in this browser.");
-  if (chatgptBackupError) lines.push(`Attention: ${chatgptBackupError.message}${chatgptBackupError.requiresReload ? " Reload the affected conversation tab." : ""}`);
-  backupDetail.textContent = lines.join(" ");
-  backupDetail.classList.toggle("error", Boolean(integrityErrors || chatgptBackupError));
-}
-
-async function syncNow(requestPermission = false) {
-  if (!directory) return;
-
-  const permission = await getDirectoryPermission(directory, requestPermission);
-  if (permission !== "granted") {
-    setStatus("Click Sync now to reconnect this folder.", true);
-    return;
+async function updateFolder(operation) {
+  folderBusy = true;
+  renderFolder();
+  try {
+    await operation();
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+  } finally {
+    folderBusy = false;
+    void refreshDirectory();
+    void refreshStatus();
   }
+}
 
+async function refreshDirectory() {
+  try {
+    directory = await getDataDirectory();
+    permission = directory ? "checking" : "missing";
+    renderFolder();
+    if (directory) permission = await getDirectoryPermission(directory);
+    renderFolder();
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+  }
+}
+
+function renderFolder() {
+  const connected = permission === "granted";
+  directoryName.textContent = directory?.name ?? (permission === "checking" ? "Checking folder…" : "No folder selected");
+  permissionLabel.textContent = directory ? (connected ? "Connected" : permission === "checking" ? "Checking access…" : "Reconnect required") : "";
+  permissionLabel.dataset.connected = String(connected);
+  const actions = `${number.format(pendingActions)} pending action${pendingActions === 1 ? "" : "s"}`;
+  detail.textContent = lastLogSyncAt ? `${actions} · Last synced ${formatTime(lastLogSyncAt)}` : actions;
+  chooseButton.textContent = directory ? (inPopup ? "Manage folder" : "Change folder") : "Choose folder";
+  chooseButton.disabled = folderBusy;
+  disconnectButton.disabled = folderBusy || !directory;
+  syncButton.textContent = directory && permission !== "checking" && !connected ? "Reconnect folder" : "Sync action logs";
+  syncButton.disabled = folderBusy || !directory || permission === "checking" || (connected && !pendingActions);
+  for (const backup of backups) renderBackupButton(backup);
+}
+
+function renderBackupButton(backup) {
+  const { pending, saving, sync } = backup;
+  const count = pending === null ? "" : `${number.format(pending)} `;
+  sync.textContent = saving ? "Saving…" : `Save ${count}pending fragment${pending === 1 ? "" : "s"}`;
+  sync.disabled = saving || folderBusy || !pending || permission !== "granted";
+}
+
+// Count queue keys without loading fragment payloads. A slow folder permission check
+// should not delay the counters and capture controls.
+let refreshVersion = 0;
+async function refreshStatus() {
+  const version = ++refreshVersion;
+  try {
+    const names = backups.flatMap(({ site }) => [`${site}BackupEnabled`, `${site}LastObservedAt`, `${site}LastSavedAt`, `${site}BackupError`]);
+    const [keys, values] = await Promise.all([
+      chrome.storage.local.getKeys(),
+      chrome.storage.local.get(["pendingLogs", "lastLogSyncAt", ...names]),
+    ]);
+    if (version !== refreshVersion) return;
+    pendingActions = values.pendingLogs?.length ?? 0;
+    lastLogSyncAt = values.lastLogSyncAt;
+    for (const backup of backups) {
+      const { site, enable, configuring } = backup;
+      backup.pending = keys.filter((key) => key.startsWith(`${site}-pending:`)).length;
+      if (!configuring) {
+        enable.checked = Boolean(values[`${site}BackupEnabled`]);
+        enable.disabled = false;
+      }
+    }
+    renderFolder();
+    await Promise.all(backups.map(async (backup) => {
+      const states = Object.values(await chrome.storage.local.get(keys.filter((key) => key.startsWith(`${backup.site}-state:`))));
+      if (version === refreshVersion) renderBackupStatus(backup, values, states);
+    }));
+  } catch (error) {
+    if (version === refreshVersion) setStatus(errorMessage(error), true);
+  }
+}
+
+function renderBackupStatus(backup, values, states) {
+  const { site, detail, lastSaved, notice } = backup;
+  const enabled = values[`${site}BackupEnabled`];
+  const observedAt = values[`${site}LastObservedAt`];
+  const savedAt = values[`${site}LastSavedAt`];
+  const error = values[`${site}BackupError`];
+  const integrityErrors = states.filter((state) => state.integrityError).length;
+  const provisional = states.filter((state) => state.provisional).length;
+  const nativeAt = states.reduce((max, state) => Math.max(max, state.lastAcceptedAt || 0), 0);
+  const staleAfter = 6 * 60 * 60 * 1000;
+
+  lastSaved.hidden = !savedAt;
+  lastSaved.textContent = savedAt ? `Last saved ${formatTime(savedAt)}` : "";
+  const lines = [`${number.format(states.length)} observed conversation${states.length === 1 ? "" : "s"}.`];
+  if (observedAt) lines.push(`Last observed ${formatTime(observedAt)}.`);
+  if (nativeAt) lines.push(`Latest accepted snapshot ${formatTime(nativeAt)}.`);
+  if (provisional) lines.push(`${number.format(provisional)} with provisional data.`);
+  detail.textContent = lines.join(" ");
+
+  const warnings = [];
+  if (error) warnings.push(`${error.message}${error.requiresReload ? " Reload the affected tab." : ""}`);
+  if (integrityErrors) warnings.push(`Backup integrity errors in ${number.format(integrityErrors)} conversation${integrityErrors === 1 ? "" : "s"}. See README for recovery.`);
+  if (enabled && (!observedAt || Date.now() - observedAt > staleAfter)) {
+    warnings.push("No recent captures. Browse or reload a conversation.");
+  } else if (enabled && (!nativeAt || observedAt - nativeAt > staleAfter)) {
+    warnings.push("Recent captures have no recent native snapshot. Reopen a conversation to refresh it.");
+  }
+  const message = warnings.join(" ");
+  if (notice.textContent !== message) notice.textContent = message;
+  notice.hidden = !message;
+  notice.classList.toggle("error", Boolean(integrityErrors || error));
+}
+
+async function reloadTitlePreferences() {
+  const response = await chrome.runtime.sendMessage({ type: "reload-local-data" });
+  if (!response?.ok) throw new Error(response?.error || "Could not load title preferences.");
+}
+
+async function syncNow(emptyStatus) {
   const response = await chrome.runtime.sendMessage({ type: "sync-action-logs" });
-  if (!response?.ok) {
-    setStatus(response?.error || "Could not sync action logs.", true);
-    return;
-  }
-
-  setStatus(
-    response.synced
-      ? `Synced ${response.synced} action${response.synced === 1 ? "" : "s"}.`
-      : "Nothing to sync.",
-  );
+  if (!response?.ok) throw new Error(response?.error || "Could not sync action logs.");
+  if (response.reason) throw new Error("Connect or reconnect the data folder first.");
+  setStatus(response.synced ? `Synced ${number.format(response.synced)} action${response.synced === 1 ? "" : "s"}.` : emptyStatus);
 }
 
 function setStatus(message, error = false) {
@@ -160,20 +258,22 @@ function setStatus(message, error = false) {
 }
 
 function formatTime(value) {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-refresh().catch((error) => setStatus(errorMessage(error), true));
-// Refresh only while Settings is open; capture has no status polling loop.
+void refreshDirectory();
+void refreshStatus();
+// Coalesce bursts from streaming captures while Settings is open.
+let refreshTimer;
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && Object.keys(changes).some((key) => (key.startsWith("chatgpt") || key.startsWith("claude")))) {
-    void refresh().catch((error) => setStatus(errorMessage(error), true));
-  }
+  if (refreshTimer || area !== "local" || !Object.keys(changes).some((key) =>
+    key === "pendingLogs" || key === "lastLogSyncAt" || key.startsWith("chatgpt") || key.startsWith("claude"))) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined;
+    void refreshStatus();
+  }, 250);
 });

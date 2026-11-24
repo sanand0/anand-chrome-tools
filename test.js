@@ -2,17 +2,14 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
-import { appendText, replayAnnotationEvents, replayTitleEvents } from "./filesystem.js";
+import { appendText, replayTitleEvents } from "./filesystem.js";
 await import("./palette-core.js");
 const {
   bookmarkletCode,
-  calendarItemId,
   commandModeItems,
   findBookmarklets,
   githubTarget,
-  lastEmail,
   migrateBookmarkletUsage,
-  noteLines,
   parseCommandInput,
   recentUsageCounts,
   rankItems,
@@ -30,18 +27,10 @@ test("manifest wires the command palette with only required capabilities", () =>
     ["alarms", "bookmarks", "scripting", "storage", "tabGroups", "tabs", "unlimitedStorage", "userScripts"].sort(),
   );
   assert.deepEqual(manifest.host_permissions, ["http://*/*", "https://*/*"]);
-  // The only persistent content script is the annotation layer, limited to the annotated sites.
-  assert.equal(manifest.content_scripts.length, 1);
-  assert.deepEqual(manifest.content_scripts[0].js, ["palette-core.js", "annotations.js"]);
-  assert.deepEqual(manifest.content_scripts[0].matches, [
-    "https://mail.google.com/*",
-    "https://calendar.google.com/*",
-    "https://chatgpt.com/*",
-    "https://claude.ai/*",
-    "https://claude.com/*",
-  ]);
-  assert.deepEqual(manifest.commands.annotate?.suggested_key, { default: "Alt+Shift+M" });
+  assert.equal(manifest.content_scripts, undefined);
+  assert.deepEqual(Object.keys(manifest.commands).sort(), ["new-tab-right", "open-command-palette"]);
   assert.deepEqual(manifest.options_ui, { page: "settings.html", open_in_tab: true });
+  assert.equal(manifest.action.default_popup, manifest.options_ui.page);
   assert.ok(manifest.commands?.["open-command-palette"]);
   assert.deepEqual(manifest.commands["open-command-palette"].suggested_key, {
     default: "Ctrl+Shift+Space",
@@ -51,15 +40,29 @@ test("manifest wires the command palette with only required capabilities", () =>
   });
 });
 
+test("the toolbar and management icons have the declared dimensions", () => {
+  const svg = readFileSync(new URL("./icon.svg", import.meta.url), "utf8");
+  assert.match(svg, /<svg\b/);
+  for (const icons of [manifest.icons, manifest.action.default_icon]) {
+    for (const [size, path] of Object.entries(icons)) {
+      const png = readFileSync(new URL(path, import.meta.url));
+      assert.equal(png.toString("ascii", 1, 4), "PNG");
+      assert.equal(png.readUInt32BE(16), Number(size));
+      assert.equal(png.readUInt32BE(20), Number(size));
+    }
+  }
+});
+
 test("manifest and on-demand injection reference existing local files", () => {
   const files = [
     "service-worker.js",
     "palette-core.js",
     "content-script.js",
-    "annotations.js",
     "filesystem.js",
     "settings.html",
     "settings.js",
+    "chatgpt-capture.js",
+    "chatgpt-bridge.js",
   ];
   for (const file of files) assert.ok(existsSync(new URL(file, import.meta.url)), file);
 
@@ -141,82 +144,11 @@ test("title event replay materializes the latest prefix per URL", () => {
   const text = [
     JSON.stringify({ timestamp: "2026-10-01T00:00:00Z", url: "https://a.test/", prefix: "A" }),
     "{bad json",
+    JSON.stringify({ url: ["https://a.test/"], prefix: "Invalid URL field" }),
     JSON.stringify({ timestamp: "2026-10-02T00:00:00Z", url: "https://b.test/", prefix: "B" }),
     JSON.stringify({ timestamp: "2026-10-03T00:00:00Z", url: "https://a.test/", prefix: null }),
   ].join("\n");
   assert.deepEqual(replayTitleEvents(text), { "https://b.test/": "B" });
-});
-
-test("annotation replay keeps the latest note per item and drops deletions", () => {
-  const text = [
-    JSON.stringify({ id: "gmail:a@x.com:thread-f:1", text: "Reply" }),
-    JSON.stringify({ id: "chatgpt:u1", text: "Recreate" }),
-    "not json",
-    JSON.stringify({ id: "gmail:a@x.com:thread-f:1", text: "Reply with deck" }),
-    JSON.stringify({ id: "chatgpt:u1", text: null }),
-  ].join("\n");
-  assert.deepEqual(replayAnnotationEvents(text), { "gmail:a@x.com:thread-f:1": "Reply with deck" });
-});
-
-test("annotation text supports bold, italics, hashtags, and line breaks", () => {
-  assert.deepEqual(noteLines("Send **deck** to _Ravi_ #todo\n*soon* (#p1)"), [
-    [
-      { text: "Send " },
-      { text: "deck", bold: true },
-      { text: " to " },
-      { text: "Ravi", italic: true },
-      { text: " " },
-      { text: "#todo", tag: true },
-    ],
-    [{ text: "soon", italic: true }, { text: " (" }, { text: "#p1", tag: true }, { text: ")" }],
-  ]);
-  // Identifiers, URL fragments, C#, emails, and arithmetic stay plain text.
-  assert.deepEqual(noteLines("snake_case_name page#x C# bob@x.com 2*3*4"), [
-    [{ text: "snake_case_name page#x C# bob@x.com 2*3*4" }],
-  ]);
-  // @tags are distinct from #hashtags and exclude trailing punctuation.
-  assert.deepEqual(noteLines("Ask @ravi and @priya.k. (#deck)"), [
-    [
-      { text: "Ask " },
-      { text: "@ravi", mention: true },
-      { text: " and " },
-      { text: "@priya.k", mention: true },
-      { text: ". (" },
-      { text: "#deck", tag: true },
-      { text: ")" },
-    ],
-  ]);
-  assert.deepEqual(noteLines("**#urgent** call"), [[{ text: "#urgent", bold: true, tag: true }, { text: " call" }]]);
-});
-
-test("calendar IDs include the calendar and are specific to each recurrence", () => {
-  const eid = (text) => btoa(text).replaceAll("=", "");
-  assert.equal(calendarItemId(eid("abc123 me@m")), "gcal:me@m/abc123");
-  assert.equal(calendarItemId(eid("abc123_20261115 me@m")), "gcal:me@m/abc123_20261115");
-  assert.equal(calendarItemId(eid("abc123_20261117T030000Z me@m")), "gcal:me@m/abc123_20261117T030000Z");
-  assert.notEqual(calendarItemId(eid("abc123_20261115 me@m")), calendarItemId(eid("abc123_20261116 me@m")));
-  assert.notEqual(calendarItemId(eid("abc123 me@m")), calendarItemId(eid("abc123 other@m")));
-  assert.equal(calendarItemId(""), null);
-});
-
-test("Gmail account comes from the last email in the title", () => {
-  assert.equal(lastEmail("Re: ping bob@x.com - me@gmail.com - Gmail"), "me@gmail.com");
-  assert.equal(lastEmail("Google Account: Anand S\n(me@work.co)"), "me@work.co");
-  assert.equal(lastEmail("Inbox - Gmail"), null);
-});
-
-test("annotations are stored per item, appended to JSONL, and rebuilt from the file", () => {
-  const worker = readFileSync(new URL("./service-worker.js", import.meta.url), "utf8");
-  const content = readFileSync(new URL("./annotations.js", import.meta.url), "utf8");
-  assert.match(worker, /appendSerially\(await connectedDirectory\(\), "annotations\.jsonl",/);
-  assert.match(worker, /const ANNOTATION_PREFIX = "annotation:"/);
-  assert.match(worker, /replayAnnotationEvents\(await readText\(directory, "annotations\.jsonl"\)\)/);
-  assert.match(worker, /name === "annotate"[\s\S]*type: "open-annotation-editor"/);
-  assert.match(worker, /item\.id === "command:annotate"\) return \{ effect: \{ type: "annotate" \} \}/);
-  // Content scripts fetch only the keys of visible items and render with DOM APIs.
-  assert.match(content, /chrome\.storage\.local\.get\(ids\.map\(\(id\) => STORAGE_PREFIX \+ id\)\)/);
-  assert.doesNotMatch(content, /innerHTML/);
-  assert.match(content, /input\.slot = "input"/);
 });
 
 test("action log append preserves existing bytes and closes the file", async () => {
@@ -267,11 +199,97 @@ test("worker keeps a durable pending queue and schedules one-shot UTC log sync",
   assert.match(worker, /current\.filter\(\(\{ eventId \}\) => !written\.has\(eventId\)\)/);
 });
 
+test("concurrent palette runs retain every action and its usage count", async () => {
+  const h = await workerHarness();
+  const item = { id: "command:copy-current-page", type: "command", label: "Copy current page" };
+  await Promise.all(Array.from({ length: 5 }, () => h.api.recordRun(item, { status: "success" })));
+  assert.equal(h.values.logs.length, 5);
+  assert.equal(h.values.pendingLogs.length, 5);
+  assert.equal(h.values.usage[item.id].count, 5);
+});
+
+test("concurrent sync calls append once and failed writes remain queued", async () => {
+  const h = await workerHarness();
+  await h.api.recordRun({ id: "tab:1", type: "tab", label: "Tab" }, { status: "success" });
+  const filename = `actions-${h.values.logs[0].timestamp.slice(0, 7)}.jsonl`;
+  h.fail(filename);
+  await assert.rejects(h.api.syncActionLogs(), /disk failure/);
+  assert.equal(h.values.pendingLogs.length, 1);
+  h.fail(null);
+  await Promise.all([h.api.syncActionLogs(), h.api.syncActionLogs()]);
+  assert.equal(h.root.files.get(filename).trim().split("\n").length, 1);
+  assert.equal(h.values.pendingLogs.length, 0);
+});
+
+test("a log recorded during a file write stays queued for the next sync", async () => {
+  const h = await workerHarness();
+  const item = { id: "tab:1", type: "tab", label: "Tab" };
+  await h.api.recordRun(item, { status: "success" });
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  h.beforeWrite = () => {
+    started.resolve();
+    return resume.promise;
+  };
+  const sync = h.api.syncActionLogs();
+  await started.promise;
+  await h.api.recordRun(item, { status: "success" });
+  resume.resolve();
+  await sync;
+  assert.deepEqual(h.values.pendingLogs.map(({ eventId }) => eventId), [h.values.logs[1].eventId]);
+  assert.ok(h.alarm);
+});
+
+test("daily action log sync reschedules when the data folder is unavailable", async () => {
+  const h = await workerHarness();
+  await h.api.recordRun({ id: "tab:1", type: "tab", label: "Tab" }, { status: "success" });
+  h.connect(false);
+  h.alarm = null; // Chrome removes a one-shot alarm before firing it.
+  await h.onAlarm({ name: "sync-action-logs" });
+  assert.ok(h.alarm?.when > Date.now());
+  assert.equal(h.values.pendingLogs.length, 1);
+});
+
+test("concurrent Title commands preserve preferences for both URLs", async () => {
+  const h = await workerHarness();
+  h.chrome.tabs.get = async (id) => ({ url: `https://example.test/${id}` });
+  h.chrome.scripting = { executeScript: async () => [] };
+  await Promise.all([
+    h.api.runTitleCommand({ argument: "First", separator: ":" }, 1),
+    h.api.runTitleCommand({ argument: "Second", separator: ":" }, 2),
+  ]);
+  assert.deepEqual(h.values.titlePrefixes, {
+    "https://example.test/1": "First",
+    "https://example.test/2": "Second",
+  });
+  assert.deepEqual(replayTitleEvents(h.root.files.get("titles.jsonl")), h.values.titlePrefixes);
+});
+
+test("a Title prefix preserves matching site text and follows same-document navigation", async () => {
+  const { createContext, runInContext } = await import("node:vm");
+  const h = await workerHarness();
+  const page = createContext({ document: { title: "Fixture" }, location: { href: "https://example.test/first" } });
+  const tab = () => ({ url: page.location.href, title: page.document.title });
+  h.chrome.tabs.get = async () => tab();
+  h.chrome.scripting = {
+    executeScript: async ({ func, args }) => runInContext(`(${func})(...${JSON.stringify(args)})`, page),
+  };
+  await h.api.runTitleCommand({ argument: "Fixture", separator: ":" }, 1);
+  assert.equal(page.document.title, "🔸Fixture🔸 Fixture");
+  page.location.href = "https://example.test/second";
+  await h.api.applyStoredTitlePrefix(1, tab());
+  assert.equal(page.document.title, "Fixture");
+  page.location.href = "https://example.test/first";
+  await h.api.applyStoredTitlePrefix(1, tab());
+  assert.equal(page.document.title, "🔸Fixture🔸 Fixture");
+});
+
 test("settings page selects a read-write directory and can force a sync", () => {
   const html = readFileSync(new URL("./settings.html", import.meta.url), "utf8");
   const script = readFileSync(new URL("./settings.js", import.meta.url), "utf8");
   assert.match(html, /id="choose"/);
   assert.match(html, /id="sync"/);
+  assert.match(html, /<link rel="icon" href="icon\.svg"/);
   assert.match(script, /showDirectoryPicker/);
   assert.match(script, /mode: "readwrite"/);
   assert.match(script, /type: "sync-action-logs"/);
@@ -298,17 +316,16 @@ test("Title command persists exact-URL events and reapplies decorated prefixes",
   assert.match(worker, /const TITLE_MARKER = "🔸"/);
   assert.match(worker, /title: \{ run: runTitleCommand \}/);
   assert.match(worker, /separator === " " && argument\.toLowerCase\(\) === "clear"/);
-  assert.match(worker, /appendSerially\(await connectedDirectory\(\), "titles\.jsonl",/);
+  assert.match(worker, /appendText\(await connectedDirectory\(\), "titles\.jsonl",/);
   assert.match(worker, /chrome\.tabs\.onUpdated\.addListener/);
   assert.match(worker, /const prefix = titlePrefixes\[url\]/);
   assert.match(worker, /const decorated = `\$\{TITLE_MARKER\}\$\{prefix\}`/);
-  assert.match(worker, /args: \[previousPrefix, prefix, TITLE_MARKER\]/);
+  assert.match(worker, /args: \[url, previousPrefix, prefix, TITLE_MARKER\]/);
 });
 
 test("all logged palette actions preserve invoking page context and flat extra fields", () => {
   const worker = readFileSync(new URL("./service-worker.js", import.meta.url), "utf8");
   assert.match(worker, /const fields = await actionContextFields\(tabId\)/);
-  assert.match(worker, /const fields = \{ \.\.\.commandFields, \.\.\.\(await actionContextFields\(tabId\)\) \}/);
   assert.match(worker, /url: tab\.url \|\| tab\.pendingUrl \|\| ""/);
   assert.match(worker, /title: stripTitleMarker\(tab\.title \|\| ""\)/);
   assert.match(worker, /return title\.startsWith\(TITLE_MARKER\) \? title\.slice\(TITLE_MARKER\.length\) : title/);
@@ -713,6 +730,19 @@ test("ChatGPT request failures propagate unchanged and produce provisional diagn
   assert.match(records.at(-1).reason, /rejected/);
 });
 
+test("ChatGPT enforces the SSE record limit even when a complete record arrives in one read", async () => {
+  const small = "data: {}\n\n";
+  const oversized = `data: "${"界".repeat(375_000)}"\n\n`;
+  const raw = small + oversized;
+  const hook = await captureHarness(() => Promise.resolve(new Response(raw, { headers: { "content-type": "text/event-stream" } })));
+  const page = await hook.context.fetch("/backend-api/f/conversation", { method: "POST" });
+  assert.equal(await page.text(), raw);
+  const records = await hook.done();
+  assert.equal(records.at(-1).complete, false);
+  assert.match(records.at(-1).reason, /SSE record exceeded/);
+  assert.equal(records.filter((record) => record.kind === "chunk").map((record) => record.text).join(""), small);
+});
+
 async function workerHarness() {
   const { runInNewContext } = await import("node:vm");
   const { readText, writeText } = await import("./filesystem.js");
@@ -737,13 +767,16 @@ async function workerHarness() {
         this.files.set(name, "");
       }
       return {
-        getFile: async () => ({ text: async () => this.files.get(name) }),
-        createWritable: async () => {
-          let next;
+        getFile: async () => ({ text: async () => this.files.get(name), size: this.files.get(name).length }),
+        createWritable: async ({ keepExistingData } = {}) => {
+          let next = keepExistingData ? this.files.get(name) : "";
+          let offset = 0;
           return {
-            write: async (text) => { next = text; },
+            seek: async (position) => { offset = position; },
+            write: async (text) => { next = next.slice(0, offset) + text; },
             close: async () => {
               if (name === failFilename) throw new DOMException("Simulated disk failure", "QuotaExceededError");
+              if (harness.beforeWrite) await harness.beforeWrite();
               this.files.set(name, next); writes.push(`${this.path}/${name}`);
             },
             abort: async () => {},
@@ -752,10 +785,17 @@ async function workerHarness() {
       };
     }
   }
+  const harness = { alarm: null };
   const root = new Directory();
   const event = { addListener() {} };
   const chrome = {
-    commands: { onCommand: event }, tabs: { onUpdated: event }, alarms: { onAlarm: event },
+    commands: { onCommand: event }, tabs: { onUpdated: event },
+    alarms: {
+      onAlarm: { addListener(listener) { harness.onAlarm = listener; } },
+      get: async () => harness.alarm,
+      create: async (_name, data) => { harness.alarm = data; },
+      clear: async () => { harness.alarm = null; },
+    },
     runtime: { onStartup: event, onInstalled: event, onMessage: event, getManifest: () => ({ version: "test" }) },
     storage: { local: {
       getKeys: async () => Object.keys(values),
@@ -765,12 +805,12 @@ async function workerHarness() {
     } },
   };
   const source = readFileSync(new URL("./service-worker.js", import.meta.url), "utf8").replace(/^import "\.\/palette-core.js";\n/m, "").replace(/import \{[\s\S]*?\} from "\.\/filesystem.js";\n/, "");
-  const context = { chrome, crypto, TextEncoder, DOMException, console, AnandPaletteCore: globalThis.AnandPaletteCore, readText, writeText, getDataDirectory: async () => connected ? root : null, getDirectoryPermission: async () => "granted" };
-  const api = runInNewContext(`${source}\n;({saveChatgptSnapshot,flushChatgptCaptures,receiveChatgptCapture,serialBackup,injectBackupIntoOpenTabs})`, context);
+  const context = { chrome, crypto, TextEncoder, DOMException, console, AnandPaletteCore: globalThis.AnandPaletteCore, appendText, readText, writeText, getDataDirectory: async () => connected ? root : null, getDirectoryPermission: async () => "granted" };
+  const api = runInNewContext(`${source}\n;({saveChatgptSnapshot,flushChatgptCaptures,receiveChatgptCapture,serialBackup,injectBackupIntoOpenTabs,recordRun,syncActionLogs,runTitleCommand,applyStoredTitlePrefix})`, context);
   const id = "12345678-1234-1234-1234-123456789abc";
   const branch = { conversation_id: id, title: "Original", update_time: 1, messages: [{ id: "a", status: "finished_successfully", content: { content_type: "future", parts: ["original"], nested: { kept: true } } }], current_node: "a", page_info: { has_previous_page: false, has_next_page: false } };
   const save = async (value, startedAt = 100, finishedAt = 200) => api.saveChatgptSnapshot(root, JSON.stringify(value), globalThis.AnandPaletteCore.chatgptSnapshot(value, id), { captureId: crypto.randomUUID(), tabId: 1, path: `/backend-api/conversations/${id}`, startedAt, finishedAt });
-  return { api, chrome, root, values, writes, branch, id, save, connect: (value) => { connected = value; }, fail: (name) => { failFilename = name; } };
+  return Object.assign(harness, { api, chrome, root, values, writes, branch, id, save, connect: (value) => { connected = value; }, fail: (name) => { failFilename = name; } });
 }
 
 test("ChatGPT disk versions deduplicate and retain exact native objects after a branch change", async () => {
@@ -935,6 +975,34 @@ test("ChatGPT malformed incoming snapshots are diagnostic-only; branched convers
   await h.api.saveChatgptSnapshot(h.root, JSON.stringify(other), globalThis.AnandPaletteCore.chatgptSnapshot(other, otherId), { captureId: crypto.randomUUID(), startedAt: 300, finishedAt: 400 });
   assert.equal(JSON.parse(h.root.files.get(`${otherId}.json`)).branched_from, h.id);
   assert.equal(JSON.parse(h.root.files.get(`${h.id}.json`)).conversation_id, h.id);
+});
+
+test("malformed snapshot fields cannot block later backups", async () => {
+  const h = await workerHarness();
+  h.values.chatgptBackupEnabled = true;
+  const malformed = {
+    id: h.id, current_node: "child",
+    mapping: {
+      child: { id: "child", children: [], parent: "root", message: null },
+      root: { id: "root", children: 0, parent: null, message: null },
+    },
+  };
+  for (const [value, startedAt] of [[malformed, 10], [h.branch, 30]]) {
+    const base = { captureId: crypto.randomUUID(), method: "GET", path: `/backend-api/conversation/${h.id}`, startedAt };
+    const records = [
+      { kind: "start", index: 0 }, { kind: "headers", index: 1, status: 200 },
+      { kind: "chunk", index: 2, text: JSON.stringify(value) },
+      { kind: "end", index: 3, complete: true, finishedAt: startedAt + 1 },
+    ];
+    for (const record of records) await h.api.receiveChatgptCapture({ ...base, ...record }, { tab: { id: 1 } });
+    await h.api.serialBackup(() => h.api.flushChatgptCaptures());
+  }
+  assert.deepEqual(JSON.parse(h.root.dirs.get("chatgpt-raw").files.get(`${h.id}.json`)), h.branch);
+  const { claudeSnapshot } = globalThis.AnandPaletteCore;
+  const value = { uuid: h.id, chat_messages: [{ uuid: "m", sender: "assistant", content: {} }] };
+  assert.equal(claudeSnapshot(value, h.id).coverage, "partial");
+  value.chat_messages[0].content = [null, { stopped: false }];
+  assert.equal(claudeSnapshot(value, h.id).coverage, "partial");
 });
 
 test("ChatGPT alternative tree selection preserves unknown sibling branches", () => {

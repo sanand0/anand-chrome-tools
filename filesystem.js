@@ -61,26 +61,22 @@ export async function writeText(directory, filename, text) {
   }
 }
 
-// Replays an append-only JSONL event log into the latest value per key; a null value deletes the key.
-export function replayLatest(text, keyField, valueField) {
+// Replays the latest prefix per URL. A null prefix clears the preference.
+export function replayTitleEvents(text) {
   const latest = {};
   for (const line of String(text ?? "").split(/\r?\n/).filter(Boolean)) {
     try {
       const event = JSON.parse(line);
-      const key = event?.[keyField];
-      const value = event?.[valueField];
-      if (!key) continue;
-      if (value === null) delete latest[key];
-      else if (typeof value === "string" && value) latest[key] = value;
+      const { url, prefix } = event ?? {};
+      if (typeof url !== "string" || !/^https?:\//i.test(url)) continue;
+      if (prefix === null) delete latest[url];
+      else if (typeof prefix === "string" && prefix) latest[url] = prefix;
     } catch {
       // A manually edited/corrupt line should not hide otherwise valid entries.
     }
   }
   return latest;
 }
-
-export const replayTitleEvents = (text) => replayLatest(text, "url", "prefix");
-export const replayAnnotationEvents = (text) => replayLatest(text, "id", "text");
 
 function idbRequest(mode, operation) {
   return new Promise((resolve, reject) => {
@@ -89,18 +85,21 @@ function idbRequest(mode, operation) {
     open.onupgradeneeded = () => open.result.createObjectStore(STORE_NAME);
     open.onsuccess = () => {
       const db = open.result;
-      const transaction = db.transaction(STORE_NAME, mode);
-      const request = operation(transaction.objectStore(STORE_NAME));
-      let result;
-      request.onsuccess = () => {
-        result = request.result;
-      };
-      transaction.onerror = () => reject(transaction.error);
-      transaction.onabort = () => reject(transaction.error);
-      transaction.oncomplete = () => {
+      try {
+        const transaction = db.transaction(STORE_NAME, mode);
+        const request = operation(transaction.objectStore(STORE_NAME));
+        transaction.onabort = () => {
+          db.close();
+          reject(transaction.error);
+        };
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(request.result);
+        };
+      } catch (error) {
         db.close();
-        resolve(result);
-      };
+        reject(error);
+      }
     };
   });
 }

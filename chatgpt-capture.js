@@ -7,6 +7,7 @@
   if (globalThis[KEY]) return;
   const CHANNEL = `anand-${SITE}-backup-v1`;
   const MAX_BYTES = 32 * 1024 * 1024;
+  const MAX_SSE_BYTES = 1024 * 1024;
   const CHUNK = 128 * 1024;
   const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const GENERATION_PATH = /^\/backend-api\/(?:f\/)?conversation$/;
@@ -114,6 +115,9 @@
     let eventBuffer = "";
     let catalogBody = "";
     let omittedTransportEvents = 0;
+    // UTF-8 uses at most three bytes per UTF-16 code unit. Encode only near the limit.
+    const oversizedEvent = (text) => text.length > MAX_SSE_BYTES ||
+      (text.length > MAX_SSE_BYTES / 3 && new TextEncoder().encode(text).byteLength > MAX_SSE_BYTES);
     const transport = (text) => /"type"\s*:\s*"resume_conversation_token"|"(?:access_token|refresh_token)"\s*:/.test(text);
     const omitted = () => emit({ kind: "diagnostic", omittedTransportEvents: ++omittedTransportEvents });
     const flush = () => {
@@ -173,6 +177,7 @@
         let match;
         while ((match = /\r?\n\r?\n/.exec(eventBuffer))) {
           const block = eventBuffer.slice(0, match.index);
+          if (oversizedEvent(block)) throw new Error("SSE record exceeded 1 MiB safety limit");
           const separator = match[0];
           eventBuffer = eventBuffer.slice(match.index + separator.length);
           if (transport(block)) omitted();
@@ -181,7 +186,9 @@
             append(block + separator);
           }
         }
-        if (eventBuffer.length > 1024 * 1024) throw new Error("SSE record exceeded 1 MiB safety limit");
+        if (eventBuffer.length > MAX_SSE_BYTES || (final && oversizedEvent(eventBuffer))) {
+          throw new Error("SSE record exceeded 1 MiB safety limit");
+        }
         if (final && eventBuffer) {
           // An incomplete SSE record may contain a credential; retain only when identifiable.
           if (transport(eventBuffer) || /"token"\s*:/.test(eventBuffer)) omitted();
@@ -222,7 +229,7 @@
     } catch (error) {
       if (eventBuffer) {
         if (transport(eventBuffer) || /"token"\s*:/.test(eventBuffer)) omitted();
-        else if (eventBuffer.length <= 1024 * 1024) {
+        else if (!oversizedEvent(eventBuffer)) {
           if (/^data: ?\[DONE\](?:\r?\n)?$/.test(eventBuffer)) generation?.record(eventBuffer);
           append(eventBuffer);
         }

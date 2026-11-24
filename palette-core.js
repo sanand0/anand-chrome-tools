@@ -272,57 +272,6 @@
     return { url: `https://github.com/${owner}/${repo || `${owner}.github.io`}`, verify: false };
   }
 
-  // Annotation text: one array of segments per line. Supports **bold**, _italic_ / *italic*,
-  // #hashtags (tag) and @tags (mention). Emails, URL fragments, and identifiers stay plain.
-  const NOTE_STYLE =
-    /\*\*(.+?)\*\*|(?<![\p{L}\p{N}_])_(?!\s)(.+?)(?<!\s)_(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}*])\*(?![\s*])(.+?)(?<!\s)\*(?![\p{L}\p{N}*])/gu;
-  const HASHTAG =
-    /(?<![\p{L}\p{N}_&/#@.])(?:#[\p{L}\p{N}_][\p{L}\p{N}_-]*|@[\p{L}\p{N}_](?:[\p{L}\p{N}_.-]*[\p{L}\p{N}_])?)/gu;
-
-  function noteLines(text) {
-    return String(text ?? "")
-      .split(/\r?\n/)
-      .map((line) => {
-        const segments = [];
-        const push = (value, style) => {
-          let last = 0;
-          for (const match of value.matchAll(HASHTAG)) {
-            if (match.index > last) segments.push({ ...style, text: value.slice(last, match.index) });
-            segments.push({ ...style, text: match[0], [match[0][0] === "#" ? "tag" : "mention"]: true });
-            last = match.index + match[0].length;
-          }
-          if (last < value.length) segments.push({ ...style, text: value.slice(last) });
-        };
-        let last = 0;
-        for (const match of line.matchAll(NOTE_STYLE)) {
-          push(line.slice(last, match.index), {});
-          if (match[1] !== undefined) push(match[1], { bold: true });
-          else push(match[2] ?? match[3], { italic: true });
-          last = match.index + match[0].length;
-        }
-        push(line.slice(last), {});
-        return segments;
-      });
-  }
-
-  // Google Calendar eids are base64("<eventId>[_<instance>] <calendarId>"). The instance suffix is kept,
-  // so each occurrence of a recurring event has its own annotation.
-  function calendarItemId(eid) {
-    const raw = String(eid ?? "");
-    let decoded = "";
-    try {
-      decoded = atob(raw.replaceAll("-", "+").replaceAll("_", "/"));
-    } catch {
-      return raw ? `gcal:${raw}` : null;
-    }
-    const [eventId, calendarId] = decoded.split(" ");
-    if (!eventId || !calendarId) return raw ? `gcal:${raw}` : null;
-    return `gcal:${calendarId}/${eventId}`;
-  }
-
-  // The account email is the last email-like token, e.g. in "Subject - me@example.com - Gmail".
-  const lastEmail = (text) => String(text ?? "").match(/[^\s@()<>"]+@[^\s@()<>"]+\.[^\s@()<>"]+/g)?.at(-1) ?? null;
-
   // Used only for comparisons. The saved native object is never normalized.
   function chatgptJSON(value) {
     if (Array.isArray(value)) return `[${value.map(chatgptJSON).join(",")}]`;
@@ -345,15 +294,15 @@
         n && n.id === key && Array.isArray(n.children) &&
         new Set(n.children).size === n.children.length &&
         (n.message === null || (n.message && typeof n.message === "object" && n.message.id === key && n.message.content && typeof n.message.content === "object")) &&
-        (n.parent === null || value.mapping[n.parent]?.children?.includes(key)) &&
-        n.children.every((child) => Object.hasOwn(value.mapping, child) && value.mapping[child]?.parent === key));
+        n.children.every((child) => typeof child === "string" && Object.hasOwn(value.mapping, child) && value.mapping[child]?.parent === key));
+      // Child links validate each parent. Reachability rejects disconnected or missing links.
       const seen = new Set();
       const pending = valid ? [roots[0][0]] : [];
       while (pending.length) {
         const key = pending.pop();
         if (seen.has(key)) break;
         seen.add(key);
-        pending.push(...value.mapping[key].children);
+        for (const child of value.mapping[key].children) pending.push(child);
       }
       for (const [key, node] of nodes) if (node?.message) messages[key] = node.message;
       if (valid && !pending.length && seen.size === nodes.length) coverage = "tree";
@@ -381,11 +330,11 @@
         !Number.isFinite(before.create_time) || before.create_time !== after.create_time ||
         before.metadata?.parent_id !== after.metadata?.parent_id) return false;
     const image = after.author?.role === "tool" && after.channel === "final" &&
-      after.content.content_type === "multimodal_text" &&
-      after.content.parts?.some((part) => part?.content_type === "image_asset_pointer" && part.asset_pointer);
+      after.content?.content_type === "multimodal_text" && Array.isArray(after.content.parts) &&
+      after.content.parts.some((part) => part?.content_type === "image_asset_pointer" && part.asset_pointer);
     // ChatGPT can reuse the in-progress thinking ID for the finished image tool reply.
     if (before.status === "in_progress") {
-      return role === after.author?.role || (role === "assistant" && before.content.content_type === "thoughts" && image);
+      return role === after.author?.role || (role === "assistant" && before.content?.content_type === "thoughts" && image);
     }
     return image && chatgptEmptyImage(before);
   }
@@ -399,8 +348,8 @@
     if (next.startedAt <= previous.finishedAt) return "overlapping-or-delayed";
     if (typeof next.fetchedAt === "number" && typeof previous.fetchedAt === "number" && next.fetchedAt < previous.fetchedAt) return "older-cache-time";
     if (next.updateTime !== null && previous.updateTime !== null && next.updateTime < previous.updateTime) return "older-server-time";
-  if (next.coverage !== "partial" && Number.isFinite(previous.updateTime) && Number.isFinite(next.updateTime) &&
-      next.updateTime > previous.updateTime) return "promote";
+    if (next.coverage !== "partial" && Number.isFinite(previous.updateTime) && Number.isFinite(next.updateTime) &&
+        next.updateTime > previous.updateTime) return "promote";
     for (const [id, message] of Object.entries(previous.messages)) {
       if (!Object.hasOwn(next.messages, id)) return "missing-messages";
       if (chatgptJSON(message.content) !== chatgptJSON(next.messages[id].content) &&
@@ -436,7 +385,8 @@
     const root = "00000000-0000-4000-8000-000000000000";
     if (!cycle && list.length === Object.keys(messages).length && list.every((m) => Array.isArray(m.content)) &&
       (value.kind !== "hub_transcript" || (value.historyWindow?.mode === "full" && list.every((m) => !m.parent_message_uuid || m.parent_message_uuid === root || Object.hasOwn(messages, m.parent_message_uuid))))) coverage = "branch";
-    if (list.at(-1)?.sender === "assistant" && list.at(-1).content?.some((block) => block.stopped === false)) coverage = "partial";
+    const last = list.at(-1);
+    if (last?.sender === "assistant" && Array.isArray(last.content) && last.content.some((block) => block?.stopped === false)) coverage = "partial";
     const updateTime = typeof cache.conversationUpdatedAt === "number" ? cache.conversationUpdatedAt : Date.parse(value.updated_at);
     return { id, coverage, messages, updateTime: Number.isFinite(updateTime) ? updateTime : null, ...(typeof cache.fetchedAt === "number" ? { fetchedAt: cache.fetchedAt } : {}) };
   }
@@ -447,9 +397,6 @@
     chatgptSnapshot,
     claudeSnapshot,
     bookmarkletCode,
-    calendarItemId,
-    lastEmail,
-    noteLines,
     commandModeItems,
     findBookmarklets,
     githubTarget,
