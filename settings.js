@@ -18,6 +18,24 @@ const chooseButton = document.querySelector("#choose");
 const syncButton = document.querySelector("#sync");
 const disconnectButton = document.querySelector("#disconnect");
 const openSettingsButton = document.querySelector("#open-settings");
+const meetEnable = document.querySelector("#meet-enable");
+const meetRetry = document.querySelector("#meet-retry");
+const meetLastSaved = document.querySelector("#meet-last-saved");
+const meetNotice = document.querySelector("#meet-notice");
+const theme = document.querySelector("#theme");
+const darkMode = matchMedia("(prefers-color-scheme: dark)");
+function renderTheme() {
+  const choice = localStorage.getItem("settings-theme");
+  document.documentElement.dataset.theme = choice || "";
+  theme.setAttribute("aria-pressed", String(choice ? choice === "dark" : darkMode.matches));
+}
+theme.addEventListener("click", () => {
+  localStorage.setItem("settings-theme", theme.getAttribute("aria-pressed") === "true" ? "light" : "dark");
+  renderTheme();
+});
+darkMode.addEventListener("change", renderTheme);
+renderTheme();
+
 const backups = Object.entries({ chatgpt: "ChatGPT", claude: "Claude" }).map(([site, label]) => ({
   site, label,
   enable: document.querySelector(`#${site}-enable`),
@@ -40,6 +58,60 @@ const number = new Intl.NumberFormat();
 openSettingsButton.hidden = !inPopup;
 disconnectButton.hidden = inPopup;
 openSettingsButton.addEventListener("click", openSettings);
+
+let meetBusy = false;
+let meetPending = null;
+meetEnable.addEventListener("change", async () => {
+  meetBusy = true;
+  meetEnable.disabled = true;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "configure-meet-capture", enabled: meetEnable.checked });
+    if (!response?.ok) throw new Error(response?.error || "Could not configure Meet recording.");
+    setStatus(response.enabled ? "Meet recording enabled." : "Meet recording disabled.");
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+  } finally {
+    meetBusy = false;
+    void refreshStatus();
+    void refreshMeetStatus();
+  }
+});
+
+meetRetry.addEventListener("click", async () => {
+  if (inPopup && permission !== "granted") return openSettings();
+  await updateFolder(async () => {
+    const folder = await getDataDirectory();
+    if (!folder || await getDirectoryPermission(folder, true) !== "granted") throw new Error("Connect the data folder first.");
+    const response = await chrome.runtime.sendMessage({ type: "retry-meet-captions" });
+    if (!response?.ok || response.fileError) throw new Error(response?.fileError || response?.error || "Could not save captions.");
+    setStatus(response.pending ? "New captions are pending." : "Pending Meet captions saved.");
+  });
+});
+
+async function refreshMeetStatus() {
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "get-meet-caption-status" });
+    if (!response?.ok) throw new Error(response?.error || "Could not read Meet caption status.");
+    meetPending = response.pending;
+    meetRetry.hidden = inPopup && !meetPending;
+    meetRetry.disabled = folderBusy || !meetPending;
+    meetRetry.textContent = meetPending ? `Retry ${meetPending} pending` : "Retry saves";
+    meetLastSaved.hidden = !response.savedAt;
+    meetLastSaved.textContent = response.savedAt ? `Last saved ${formatTime(response.savedAt)}` : "";
+    const message = response.fileError || "";
+    if (meetNotice.textContent !== message) meetNotice.textContent = message;
+    meetNotice.hidden = !message;
+    meetNotice.classList.toggle("error", Boolean(message));
+  } catch (error) {
+    meetNotice.hidden = false;
+    meetNotice.textContent = errorMessage(error);
+    meetNotice.classList.add("error");
+  }
+}
+
+function retryMeetAfterConnect() {
+  void chrome.runtime.sendMessage({ type: "retry-meet-captions" }).then(refreshMeetStatus, refreshMeetStatus);
+}
 
 for (const backup of backups) {
   const { site, label, enable, sync } = backup;
@@ -90,6 +162,7 @@ chooseButton.addEventListener("click", async () => {
     try {
       const folder = await window.showDirectoryPicker({ id: "anand-chrome-tools-data", mode: "readwrite" });
       await setDataDirectory(folder);
+      retryMeetAfterConnect();
       await reloadTitlePreferences();
       await syncNow("Folder connected.");
     } catch (error) {
@@ -108,6 +181,7 @@ syncButton.addEventListener("click", async () => {
       if (await getDirectoryPermission(folder, !inPopup) !== "granted") {
         throw new Error("Choose the folder again to restore write access.");
       }
+      retryMeetAfterConnect();
       await reloadTitlePreferences();
     }
     await syncNow(reconnect ? "Folder reconnected." : "Nothing to sync.");
@@ -165,6 +239,7 @@ function renderFolder() {
   disconnectButton.disabled = folderBusy || !directory;
   syncButton.textContent = directory && permission !== "checking" && !connected ? "Reconnect folder" : "Sync action logs";
   syncButton.disabled = folderBusy || !directory || permission === "checking" || (connected && !pendingActions);
+  meetRetry.disabled = folderBusy || !meetPending;
   for (const backup of backups) renderBackupButton(backup);
 }
 
@@ -173,6 +248,7 @@ function renderBackupButton(backup) {
   const count = pending === null ? "" : `${number.format(pending)} `;
   sync.textContent = saving ? "Saving…" : `Save ${count}pending fragment${pending === 1 ? "" : "s"}`;
   sync.disabled = saving || folderBusy || !pending || permission !== "granted";
+  sync.hidden = inPopup && pending === 0;
 }
 
 // Count queue keys without loading fragment payloads. A slow folder permission check
@@ -184,11 +260,15 @@ async function refreshStatus() {
     const names = backups.flatMap(({ site }) => [`${site}BackupEnabled`, `${site}LastObservedAt`, `${site}LastSavedAt`, `${site}BackupError`]);
     const [keys, values] = await Promise.all([
       chrome.storage.local.getKeys(),
-      chrome.storage.local.get(["pendingLogs", "lastLogSyncAt", ...names]),
+      chrome.storage.local.get(["pendingLogs", "lastLogSyncAt", "meetCaptionsEnabled", ...names]),
     ]);
     if (version !== refreshVersion) return;
     pendingActions = values.pendingLogs?.length ?? 0;
     lastLogSyncAt = values.lastLogSyncAt;
+    if (!meetBusy) {
+      meetEnable.checked = values.meetCaptionsEnabled === true;
+      meetEnable.disabled = false;
+    }
     for (const backup of backups) {
       const { site, enable, configuring } = backup;
       backup.pending = keys.filter((key) => key.startsWith(`${site}-pending:`)).length;
@@ -267,11 +347,13 @@ function errorMessage(error) {
 
 void refreshDirectory();
 void refreshStatus();
+void refreshMeetStatus();
+setInterval(() => { if (!document.hidden) void refreshMeetStatus(); }, 3000);
 // Coalesce bursts from streaming captures while Settings is open.
 let refreshTimer;
 chrome.storage.onChanged.addListener((changes, area) => {
   if (refreshTimer || area !== "local" || !Object.keys(changes).some((key) =>
-    key === "pendingLogs" || key === "lastLogSyncAt" || key.startsWith("chatgpt") || key.startsWith("claude"))) return;
+    key === "pendingLogs" || key === "lastLogSyncAt" || key.startsWith("chatgpt") || key.startsWith("claude") || key === "meetCaptionsEnabled")) return;
   refreshTimer = setTimeout(() => {
     refreshTimer = undefined;
     void refreshStatus();

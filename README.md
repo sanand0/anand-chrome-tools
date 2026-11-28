@@ -9,7 +9,22 @@ A small, dependency-free Edge/Chrome extension for keyboard-first browser action
 3. Choose **Load unpacked** and select this directory.
 4. Open the extension's **Details** page and enable **Allow User Scripts** if you want to run bookmarklets.
 
-Pin Anand Chrome Tools from the browser’s Extensions menu. Click the pinned icon to open Settings and check backup progress. To connect a data folder, choose **Choose folder** in the popup and select the folder from the Settings tab that opens. The **Settings** command in the palette also opens that tab.
+Pin Anand Chrome Tools from the browser’s Extensions menu. The toolbar popup shows the data folder, the three capture switches and pending saves. Click **Settings** for folder controls and backup diagnostics. **Choose folder** and the palette’s **Settings** command also open that tab.
+
+## Automatic Google Meet captions
+
+1. Choose your data folder and turn on **Google Meet captions** in the toolbar popup or Settings. Recording is off by default.
+2. Join a Google Meet. The recorder waits for the in-call controls, then turns on Meet captions. Its small badge shows recording status, elapsed time and the last file save. Drag the grip if it covers a control.
+3. Select **Pause** to go off the record. Meet captions can stay on. **Resume** continues the same transcript. If Meet keeps writing in a row already on screen, the recorder saves the new words when it can identify where they begin. Turning off Meet’s own captions also stops capture until you turn them back on.
+4. Find the Markdown in `meetcaptions/` inside the selected folder. With the default folder, `callprompt --dry-run` discovers the file and previews the audio match.
+
+The recorder commits visible caption changes, including unfinished sentences, to this browser profile as they arrive. It normally replaces the Markdown file within five seconds and also attempts a save after pause, resume or departure. If folder access is lost, captions remain in browser storage. Use **Reconnect folder** and **Retry saves** in Settings, or wait for the automatic retry after access returns. A crash can lose changes that the browser had yet to commit.
+
+A reload or a restored tab can continue the same transcript and preserve its pause state when the browser retains that tab’s session identity. Separate tabs and calls get separate files. If Chrome loses the tab identity after a crash and an earlier recording of that code was recently paused, the new recording waits for **Resume** to protect the pause. Interrupted recordings show their last observed caption time. A confirmed departure also records an end time.
+
+Capture uses the caption and call controls that Meet renders, including the English accessible labels and a toolbar icon fallback. If a Meet layout or locale leaves the badge at **Captions unavailable**, try turning on captions in Meet. The extension records captions locally and uses the recording indicator and Settings to report save failures.
+
+Meet diagnostics are retained in `meetcaptions/logs/YYYY-MM/` by UTC event month, with a JSONL file per recording in each month. Look for `activation` and `state` to measure startup and see visible caption and translation settings, `region` and `layout` to spot redraws or unsupported rows, and `row` to see when captions grew, were edited, or were trimmed. Row records include character counts and whether a pending update was coalesced. After Resume or a caption redraw, look for `boundary` events to see whether a visible row changed and why an update was withheld or accepted. The `boundary` number links observations of the same held row within that browser document. They store no caption text or speaker names. Pause stops caption observations, and the logs record the pause and resume times. The browser queues diagnostics with captions and retries both after folder access returns. The logs describe the caption DOM the browser could observe. They cannot establish what was said before captions appeared or what Meet failed to display.
 
 ## Use
 
@@ -31,7 +46,7 @@ The extension can save structured ChatGPT and Claude conversations to your local
 
 1. Reload the updated extension and open **Settings**. Choose a data folder and enable capture under **ChatGPT backups** or **Claude backups** for conversations you are authorized to save. Review the applicable service terms and workspace rules before enabling. [OpenAI Terms of Use](https://openai.com/policies/terms-of-use), [Anthropic Consumer Terms](https://www.anthropic.com/legal/consumer-terms)
 2. Capture attaches to loaded tabs when enabled. Reload a tab to observe responses from the moment the app starts. Open conversations, scroll to load older pages, or visit alternative replies to expose them.
-3. The popup shows each site's pending fragment count and last save. Zero pending fragments means the local write queue is empty. Check the raw files for coverage of a specific conversation. Open **Backup details** to see the last observation and provisional data. Settings shows a freshness notice after six hours without a capture.
+3. The popup shows each site's pending fragment count and last save. Zero pending fragments means the local write queue is empty. Check the raw files for coverage of a specific conversation. The Settings tab shows the last observation and provisional data beneath each backup switch. Settings shows a freshness notice after six hours without a capture.
 
 | File in the data folder | Contents |
 | --- | --- |
@@ -63,7 +78,7 @@ The raw folders are separate from rendered archives and official exports. `claud
 - **Copy current page** — copy the current page as `[title](URL)`.
 - **Toggle Github** — switch between a GitHub repository and its standard GitHub Pages site when available.
 - **Repeat last command** — rerun the last successful repeatable palette item.
-- **Settings** — choose the local data folder, sync pending action logs, and manage conversation backups.
+- **Settings** — choose the local data folder, sync pending action logs, and manage caption recording and conversation backups.
 - **Export command logs** — download the recent in-browser command history as TSV.
 
 Typed commands are case-insensitive. Once you enter a parameterized command such as `Title ` or `Title: `, the palette stays in that command mode: your free-text invocation remains runnable while related explicit commands such as **Title clear** stay visible. For Title, everything after the first colon is the prefix, so `title: Project X` and `Title: prefix: more text` both work. `Title clear` clears the prefix, while `Title: clear` deliberately sets the literal prefix `clear`.
@@ -94,6 +109,7 @@ The extension is dependency-free Manifest V3 with no build step.
 - `palette-core.js` contains shared logic for search and ranking, bookmarklets, GitHub URL mapping, and backup snapshot classification and promotion.
 - `content-script.js` is an idempotent injected palette UI and applies clipboard/download effects returned by the worker.
 - `settings.html` / `settings.js` provide both the toolbar popup and the full Settings tab. Directory selection and permission prompts use the tab.
+- `meet-provider.js` adapts Google Meet’s controls and caption DOM. `meet-content.js` handles the badge, pause boundaries and revisioned observations. `meet-recording.js` owns the strict IndexedDB transactions, file checkpoints and recovery. Content scripts run in the isolated world on Meet only, using existing extension permissions.
 - `filesystem.js` stores the selected directory handle in IndexedDB and contains the file read, write, and append helpers shared by settings and the service worker.
 - `test.js` covers manifest wiring, shared logic, and backup regressions.
 
@@ -122,3 +138,5 @@ Run checks with:
 ```bash
 npm test
 ```
+
+Run `node test-meet-browser.js` with Chrome and OpenSSL for the Google Meet lifecycle test. It maps Meet to a local HTTPS fixture in an isolated Chromium profile and exercises the packaged extension, IndexedDB, and Chromium’s origin-private filesystem. On Linux, run `xvfb-run -a env MEET_HEADED=1 node test-meet-browser.js` to also exercise the toolbar popup.

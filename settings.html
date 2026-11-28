@@ -8,92 +8,85 @@
     <style>
       :root {
         color-scheme: light dark;
-        font: 14px/1.45 system-ui, sans-serif;
-        --page: light-dark(#f2f5f3, #151b18);
-        --panel: light-dark(#fff, #202823);
-        --text: light-dark(#192820, #edf3ee);
-        --muted: light-dark(#506255, #aabbb0);
-        --line: light-dark(#d6e0d8, #3a4940);
-        --accent: light-dark(#17634e, #a6e5be);
-        --on-accent: light-dark(#fff, #123525);
+        font: 14px/1.45 "Aptos", "Segoe UI", system-ui, sans-serif;
+        --page: light-dark(#f1f4f0, #171d19);
+        --panel: light-dark(#fbfcfa, #222a24);
+        --text: light-dark(#1d2e24, #eef3ed);
+        --muted: light-dark(#4b5d50, #b3c2b7);
+        --line: light-dark(#d5dfd6, #435448);
+        --accent: light-dark(#196149, #a8e6be);
+        --on-accent: light-dark(#fff, #153523);
         --error: light-dark(#9c2a20, #ffaca5);
       }
+      :root[data-theme="dark"] { color-scheme: dark; }
+      :root[data-theme="light"] { color-scheme: light; }
       * { box-sizing: border-box; }
-      [hidden] { display: none !important; }
-      :root.popup { width: 376px; }
+      [hidden], .popup .full-only { display: none !important; }
+      :root.popup { width: 360px; }
       body { margin: 0; color: var(--text); background: var(--page); }
-      main { max-width: 750px; margin: 32px auto; padding: 0 16px; }
+      main { max-width: 580px; margin: 32px auto; padding: 0 16px; }
       .popup main { margin: 0; padding: 12px; }
-      header, .heading, .directory, .actions, .brand {
+      header, .heading, .actions, .brand {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
         gap: 8px;
       }
-      header { justify-content: space-between; margin-bottom: 14px; }
-      .brand img { width: 32px; height: 32px; }
+      header { justify-content: space-between; margin-bottom: 12px; }
+      .brand img { width: 27px; height: 27px; }
       h1, h2, p { margin: 0; }
-      h1 { font-size: 18px; letter-spacing: -0.025em; font-weight: 700; }
-      h2 { font-size: 14px; font-weight: 700; }
+      h1 { font-size: 16px; letter-spacing: -0.02em; font-weight: 700; }
+      h2 { font-size: 13px; font-weight: 700; }
       .heading { justify-content: space-between; }
-      section {
-        min-width: 0;
-        padding: 14px;
+      .folder, .providers {
         background: var(--panel);
         border: 1px solid var(--line);
-        border-radius: 12px;
+        border-radius: 11px;
       }
-      .providers {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
-        margin-top: 10px;
-      }
-      @media (max-width: 580px) { .providers { grid-template-columns: 1fr; } }
-      .directory { margin-top: 6px; overflow-wrap: anywhere; }
-      #directory-name { font-weight: 600; }
-      #permission { color: var(--muted); font-size: 12px; }
+      .folder, .providers section { min-width: 0; padding: 10px 12px; }
+      .providers { margin-top: 8px; }
+      .providers section + section { border-top: 1px solid var(--line); }
+      .directory { margin-top: 2px; font-weight: 600; overflow-wrap: anywhere; }
+      #permission, .meta, .status, .notice { font-size: 12px; color: var(--muted); }
       #permission[data-connected="true"] { color: var(--accent); }
-      .meta, .status, .notice { font-size: 12px; }
-      .meta { margin-top: 4px; color: var(--muted); }
-      .notice { margin-top: 7px; color: var(--muted); overflow-wrap: anywhere; }
-      .status { margin: 8px 2px 0; color: var(--muted); }
-      .status:empty { margin: 0; }
+      .notice { margin-top: 4px; overflow-wrap: anywhere; }
+      .status:not(:empty) { margin: 8px 2px 0; }
       .error { color: var(--error); }
-      .actions, .backup-save { margin-top: 10px; }
+      .actions { margin-top: 6px; }
       button {
-        padding: 6px 10px;
+        min-height: 28px;
+        padding: 3px 8px;
         border: 1px solid var(--line);
-        border-radius: 7px;
+        border-radius: 6px;
         color: var(--text);
         background: var(--panel);
-        font: 600 12px/1.4 system-ui, sans-serif;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
         cursor: pointer;
       }
       button:hover:not(:disabled) { border-color: var(--accent); }
-      button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-      button.quiet { background: transparent; border-color: transparent; color: var(--muted); }
-      button:disabled {
-        color: var(--muted);
-        background: var(--page);
-        border-color: var(--line);
-        cursor: default;
-      }
-      button:focus-visible, input:focus-visible, summary:focus-visible, a:focus-visible {
+      button.quiet { background: transparent; color: var(--muted); }
+      button:disabled { color: var(--muted); cursor: default; opacity: .8; }
+      button:focus-visible, input:focus-visible, a:focus-visible {
         outline: 2px solid var(--accent);
         outline-offset: 2px;
       }
+      .row-actions { display: none; }
+      .row-actions:has(> :not([hidden])) {
+        display: flex;
+        gap: 8px;
+        align-items: baseline;
+        flex-wrap: wrap;
+        margin-top: 4px;
+      }
       .backup-save { font-variant-numeric: tabular-nums; }
-      .switch { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; }
-      .switch input { margin: 0; accent-color: var(--accent); width: 15px; height: 15px; }
-      details { margin-top: 8px; color: var(--muted); font-size: 12px; }
-      summary { width: fit-content; cursor: pointer; }
-      details p { margin-top: 7px; overflow-wrap: anywhere; }
+      .switch { display: inline-flex; align-items: center; font-size: 12px; gap: 7px; cursor: pointer; }
+      .switch input { margin: 0; accent-color: var(--accent); width: 16px; height: 16px; }
+      .full-only + .full-only, .info { margin-top: 5px; }
       a { color: var(--accent); }
       @media (forced-colors: active) {
-        button:focus-visible, input:focus-visible, summary:focus-visible, a:focus-visible {
-          outline-color: Highlight;
-        }
+        button:focus-visible, input:focus-visible, a:focus-visible { outline-color: Highlight; }
       }
     </style>
   </head>
@@ -104,9 +97,10 @@
           <img src="icon.svg" alt="" width="32" height="32" />
           <h1>Anand Chrome Tools</h1>
         </div>
-        <button id="open-settings" class="quiet" type="button" hidden>Open in tab</button>
+        <button id="open-settings" class="quiet" type="button" hidden>Settings</button>
+        <button id="theme" class="quiet full-only" type="button" aria-pressed="false">Dark theme</button>
       </header>
-      <section aria-labelledby="folder-heading">
+      <section class="folder" aria-labelledby="folder-heading">
         <div class="heading">
           <h2 id="folder-heading">Data folder</h2>
           <span id="permission"></span>
@@ -121,35 +115,45 @@
       </section>
       <p id="status" class="status" role="status"></p>
       <div class="providers">
+        <section aria-labelledby="meet-heading">
+          <div class="heading">
+            <h2 id="meet-heading">Google Meet captions</h2>
+            <label class="switch"><input id="meet-enable" type="checkbox" aria-label="Automatically record Google Meet captions" disabled />Record</label>
+          </div>
+          <div class="row-actions">
+            <button id="meet-retry" type="button" disabled>Retry saves</button>
+            <p id="meet-last-saved" class="meta" hidden></p>
+          </div>
+          <p id="meet-notice" class="notice" role="status" hidden></p>
+          <p class="meta info full-only">Turns on captions when you join. Saves Markdown to <code>meetcaptions/</code> in the data folder. Use Pause in the meeting to go off the record.</p>
+        </section>
         <section aria-labelledby="chatgpt-heading">
           <div class="heading">
             <h2 id="chatgpt-heading">ChatGPT backups</h2>
             <label class="switch"><input id="chatgpt-enable" type="checkbox" aria-label="Enable ChatGPT capture" disabled />Capture</label>
           </div>
-          <button id="chatgpt-sync" class="primary backup-save" type="button" disabled>Save pending fragments</button>
-          <p id="chatgpt-last-saved" class="meta" hidden></p>
+          <div class="row-actions">
+            <button id="chatgpt-sync" class="backup-save" type="button" disabled>Save pending fragments</button>
+            <p id="chatgpt-last-saved" class="meta" hidden></p>
+          </div>
           <p id="chatgpt-notice" class="notice" role="status" hidden></p>
-          <details>
-            <summary>Backup details</summary>
-            <p id="chatgpt-detail"></p>
-            <p>Capture saves conversations to <code>chatgpt-raw/</code> locally as you browse, without extra ChatGPT requests. Reload open tabs after enabling.</p>
-            <p>Enable capture only for conversations you are authorized to save. Review the <a href="https://openai.com/policies/terms-of-use/" target="_blank" rel="noreferrer">OpenAI Terms of Use</a> and your workspace rules. Passive backups are not explicitly exempted from extraction restrictions.</p>
-          </details>
+          <p id="chatgpt-detail" class="meta info full-only"></p>
+          <p class="meta full-only">Capture saves conversations to <code>chatgpt-raw/</code> locally as you browse, without extra ChatGPT requests. Reload open tabs after enabling.</p>
+          <p class="meta full-only">Enable capture only for conversations you are authorized to save. Review the <a href="https://openai.com/policies/terms-of-use/" target="_blank" rel="noreferrer">OpenAI Terms of Use</a> and your workspace rules. Passive backups are not explicitly exempted from extraction restrictions.</p>
         </section>
         <section aria-labelledby="claude-heading">
           <div class="heading">
             <h2 id="claude-heading">Claude backups</h2>
             <label class="switch"><input id="claude-enable" type="checkbox" aria-label="Enable Claude capture" disabled />Capture</label>
           </div>
-          <button id="claude-sync" class="primary backup-save" type="button" disabled>Save pending fragments</button>
-          <p id="claude-last-saved" class="meta" hidden></p>
+          <div class="row-actions">
+            <button id="claude-sync" class="backup-save" type="button" disabled>Save pending fragments</button>
+            <p id="claude-last-saved" class="meta" hidden></p>
+          </div>
           <p id="claude-notice" class="notice" role="status" hidden></p>
-          <details>
-            <summary>Backup details</summary>
-            <p id="claude-detail"></p>
-            <p>Capture saves conversation-cache JSON and raw RPC data to <code>claude-raw/</code> without extra Claude requests. Older messages and alternative replies may be missing from the cache.</p>
-            <p>Enable capture only for conversations you are authorized to save. Review the <a href="https://www.anthropic.com/legal/consumer-terms" target="_blank" rel="noreferrer">Anthropic Consumer Terms</a> and your workspace rules. Passive backups are not explicitly exempted from access restrictions.</p>
-          </details>
+          <p id="claude-detail" class="meta info full-only"></p>
+          <p class="meta full-only">Capture saves conversation-cache JSON and raw RPC data to <code>claude-raw/</code> without extra Claude requests. Older messages and alternative replies may be missing from the cache.</p>
+          <p class="meta full-only">Enable capture only for conversations you are authorized to save. Review the <a href="https://www.anthropic.com/legal/consumer-terms" target="_blank" rel="noreferrer">Anthropic Consumer Terms</a> and your workspace rules. Passive backups are not explicitly exempted from access restrictions.</p>
         </section>
       </div>
     </main>

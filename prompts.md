@@ -1,5 +1,37 @@
 # Prompts
 
+## Automate Meet recording, 28 Nov 2026
+
+<!--
+cd ~/code/scripts
+codex --model gpt-6.2-sol --config model_reasoning_effort=high
+-->
+<!-- Source: https://chatgpt.com/c/6b0a38fa-5420-83ec-be92-f6b658a4f274 -->
+
+Read, implement, and test the prompt at `~/Documents/chatgpt/Automate Meet Caption Recording.md` in the writing block that begins "Implement automatic Google Meet caption recording...".
+
+In addition, improve the dropdown that appears when I click on the extension to move the configuration options that currently exist under a collapsible section. I'd like it compact and elegantly designed.
+
+---
+
+FYI: I reverted the changes to prompts.md. Don't change that.
+
+See if you can start the captions a bit quicker. See if you can save / log data to check - in my future meetings - whether anything was missed, e.g. if the captions edit themselves, translations are enabled, new features are added, that sort of thing. Maybe metadata, content, events, API calls...
+
+Retain logs, organized monthly, in sub-folders.
+
+---
+
+After pausing and resuming, the captions don't seem to be getting written.
+For example, I saw `*Resumed [1:09] · 2026-11-28T04:16:18.846Z*` in `~/Documents/data/anand-chrome-tools/meetcaptions/gmeet-obb-oshh-rbz-2026-11-28-04-15-09.md`
+but I spoke a lot after I resumed.
+
+---
+
+Did the logs capture what happened and why? Could the logs be improved to enable such diagnostics in the future? Update if required. Rewrite history so that all the commits in this session and compressed into a single commit (including the prompts.md) and force-push.
+
+<!-- codex resume 01a21ff6-95ae-75d3-9ded-b0360a1c1248 -->
+
 ## Improve Claude backup, 24 Nov 2026
 
 <!--

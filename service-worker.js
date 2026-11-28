@@ -9,6 +9,9 @@ import {
   replayTitleEvents,
   writeText,
 } from "./filesystem.js";
+import {
+  checkpointMeetCaptions, configureMeetCapture, MEET_ALARM, meetCaptionStatus, meetTabClosed, receiveMeetCapture,
+} from "./meet-recording.js";
 
 const {
   bookmarkletCode, findBookmarklets, githubTarget, migrateBookmarkletUsage,
@@ -102,7 +105,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   void serialTitleUpdate(() => applyStoredTitlePrefix(tabId, tab)).catch(() => {});
 });
 
+chrome.tabs.onRemoved.addListener((tabId, info) => {
+  void meetTabClosed(tabId, info).catch(() => {});
+});
+
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === MEET_ALARM) return checkpointMeetCaptions().catch(() => {});
   if (alarm.name !== LOG_SYNC_ALARM) return;
   try {
     await syncActionLogs();
@@ -112,6 +120,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
+  void configureMeetCapture().then(checkpointMeetCaptions).catch(() => {});
   void ensureLogSyncAlarm();
   for (const site of ["chatgpt", "claude"]) {
     void configureChatgptCapture(site).catch((error) => backupError(error, {}, site));
@@ -121,6 +130,7 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   await ensureLogSyncAlarm();
+  void configureMeetCapture({ inject: true }).then(checkpointMeetCaptions).catch(() => {});
   for (const site of ["chatgpt", "claude"]) await configureChatgptCapture(site).catch((error) => backupError(error, {}, site));
   if (reason !== "install") return;
   const missing = (await chrome.commands.getAll()).filter(({ shortcut }) => !shortcut);
@@ -132,6 +142,17 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const type = message?.type;
   if (typeof type !== "string") return false;
+  if (["meet-open", "meet-packet", "meet-status"].includes(type)) {
+    if (!sender.tab?.id || sender.frameId !== 0 || !sender.documentId ||
+        sender.documentLifecycle !== "active" || !sender.url?.startsWith("https://meet.google.com/")) return false;
+    return reply(receiveMeetCapture(message, sender), sendResponse);
+  }
+  if (["configure-meet-capture", "retry-meet-captions", "get-meet-caption-status"].includes(type)) {
+    if (sender.url !== chrome.runtime.getURL("settings.html")) return false;
+    const operation = type === "configure-meet-capture" ? configureMeetCapture({ enabled: message.enabled === true, inject: true })
+      : type === "retry-meet-captions" ? checkpointMeetCaptions() : meetCaptionStatus();
+    return reply(operation, sendResponse);
+  }
   const site = type.startsWith("claude-") || type.includes("-claude-") ? "claude" : "chatgpt";
   if (message?.type === `${site}-capture` || message?.type === `${site}-capture-error`) {
     if (!sender.tab?.id || sender.frameId !== 0 || !BACKUP_SITES[site].origins.some((origin) => sender.url?.startsWith(`${origin}/`))) return false;

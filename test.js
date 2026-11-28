@@ -789,7 +789,7 @@ async function workerHarness() {
   const root = new Directory();
   const event = { addListener() {} };
   const chrome = {
-    commands: { onCommand: event }, tabs: { onUpdated: event },
+    commands: { onCommand: event }, tabs: { onUpdated: event, onRemoved: event },
     alarms: {
       onAlarm: { addListener(listener) { harness.onAlarm = listener; } },
       get: async () => harness.alarm,
@@ -804,8 +804,8 @@ async function workerHarness() {
       remove: async (keys) => { for (const key of Array.isArray(keys) ? keys : [keys]) delete values[key]; },
     } },
   };
-  const source = readFileSync(new URL("./service-worker.js", import.meta.url), "utf8").replace(/^import "\.\/palette-core.js";\n/m, "").replace(/import \{[\s\S]*?\} from "\.\/filesystem.js";\n/, "");
-  const context = { chrome, crypto, TextEncoder, DOMException, console, AnandPaletteCore: globalThis.AnandPaletteCore, appendText, readText, writeText, getDataDirectory: async () => connected ? root : null, getDirectoryPermission: async () => "granted" };
+  const source = readFileSync(new URL("./service-worker.js", import.meta.url), "utf8").replace(/^import "\.\/palette-core.js";\n/m, "").replace(/import \{[\s\S]*?\} from "\.\/(filesystem|meet-recording).js";\n/g, "");
+  const context = { chrome, crypto, TextEncoder, DOMException, console, MEET_ALARM: "meet-test", AnandPaletteCore: globalThis.AnandPaletteCore, appendText, readText, writeText, getDataDirectory: async () => connected ? root : null, getDirectoryPermission: async () => "granted" };
   const api = runInNewContext(`${source}\n;({saveChatgptSnapshot,flushChatgptCaptures,receiveChatgptCapture,serialBackup,injectBackupIntoOpenTabs,recordRun,syncActionLogs,runTitleCommand,applyStoredTitlePrefix})`, context);
   const id = "12345678-1234-1234-1234-123456789abc";
   const branch = { conversation_id: id, title: "Original", update_time: 1, messages: [{ id: "a", status: "finished_successfully", content: { content_type: "future", parts: ["original"], nested: { kept: true } } }], current_node: "a", page_info: { has_previous_page: false, has_next_page: false } };
@@ -1257,4 +1257,54 @@ test("Claude list pages archive titles separately from native trees, scoped to t
   });
   assert.equal(root.dirs.has("events"), false);
   assert.equal(root.dirs.get(org).files.has(`${h.id}.json`), false);
+});
+
+test("Meet Markdown keeps real observation times, corrections and privacy boundaries", async () => {
+  const { captionName, renderCaptionMarkdown } = await import("./meet-recording.js");
+  const startedAt = Date.parse("2026-11-13T02:00:00.123Z");
+  const session = {
+    id: "12345678-1234-1234-1234-123456789abc", code: "abc-defg-hij", startedAt,
+    lastObservedAt: startedAt + 4000, revision: 10, title: "Weekly *sync*", participants: ["Riley [Ops]"],
+    markers: [{ kind: "pause", at: startedAt + 1000 }, { kind: "resume", at: startedAt + 3000 }],
+  };
+  assert.equal(captionName(session), "gmeet-abc-defg-hij-2026-11-13-02-00-00.md");
+  const output = renderCaptionMarkdown(session, [
+    { at: startedAt, speaker: "Riley [Ops]", text: "Kickoff at 10." },
+    { at: startedAt + 4000, speaker: "Avery", text: "<script> corrected" },
+  ]);
+  assert.match(output, /\*\*Started\*\*: 2026-11-13T02:00:00\.123Z/);
+  assert.match(output, /\*\*Last observed\*\*: 2026-11-13T02:00:04\.123Z/);
+  assert.match(output, /Kickoff at 10\.[\s\S]*Paused[\s\S]*Resumed[\s\S]*## Avery \[0:04\]/);
+  assert.match(output, /&lt;script&gt; corrected/);
+  assert.doesNotMatch(output, /\*\*Ended\*\*/);
+});
+
+test("toolbar configuration is visible without a disclosure", () => {
+  const html = readFileSync(new URL("./settings.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /<details\b/);
+  for (const id of ["meet-enable", "meet-retry", "chatgpt-enable", "claude-enable", "open-settings"]) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+});
+
+test("Meet caption diagnostics allow caption controls and measurements only", async () => {
+  const { captionDiagnostic } = await import("./meet-diagnostics.js");
+  assert.deepEqual(captionDiagnostic({
+    kind: "row", change: "edit", row: 4, chars: 12, previousChars: 11,
+    language: "es-ES", text: "an observed phrase", speaker: "a participant",
+  }), { kind: "row", change: "edit", row: 4, chars: 12, previousChars: 11,
+    language: "es-ES", coalesced: false, speakerChanged: false });
+  const state = captionDiagnostic({ kind: "state", status: "on", controls: [
+    { label: "Translated captions", selected: "true" },
+    { label: "More options for a participant" },
+  ] });
+  assert.deepEqual(state.controls.map(({ label, selected }) => [label, selected]), [["Translated captions", "true"]]);
+  assert.deepEqual(captionDiagnostic({
+    kind: "boundary", boundary: 2, source: "resume", reason: "no-stable-anchor",
+    changed: true, visibleChars: 28, capturedChars: 0, text: "off the record", speaker: "a participant",
+  }), { kind: "boundary", boundary: 2, source: "resume", reason: "no-stable-anchor",
+    changed: true, method: undefined, visibleChars: 28, capturedChars: 0 });
+  assert.equal(captionDiagnostic({ kind: "boundary", boundary: 2, source: "pause", reason: "baseline" }), null);
+  assert.equal(captionDiagnostic({ kind: "boundary", boundary: 2, source: "resume", reason: "raw content" }), null);
+  assert.equal(captionDiagnostic({ kind: "network", url: "local-fixture" }), null);
 });
