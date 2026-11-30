@@ -694,7 +694,7 @@ function errorMessage(error) {
 // overwrite each other's pending work. Only disk commits are serialized; no timers/alarms.
 const BACKUP_SITES = {
   chatgpt: { origins: ["https://chatgpt.com"], snapshot: chatgptSnapshot,
-    route: /^\/backend-api\/(?:f\/)?conversations?(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[a-z_-]+)?)?$/i },
+    route: /^\/backend-api\/(?:conversation\/id\/[0-9a-f-]{36}\/rename|(?:f\/)?conversations?(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[a-z_-]+)?)?)$/i },
   claude: { origins: ["https://claude.ai", "https://claude.com"], snapshot: claudeSnapshot,
     route: /^\/(?:api\/organizations\/[0-9a-f-]{36}\/(?:chat_conversations_v2|chat_conversations\/[0-9a-f-]{36}(?:\/[a-z_-]+)?)|local\/claude-conversation-store\/trees\/[0-9a-f-]{36}\/[0-9a-f-]{36}|claudeai-rpc\/anthropic\.bard\.api\.v1alpha\.ConversationService\/(?:StreamTimeline|PerformAction))$/i },
 };
@@ -759,6 +759,17 @@ function isConversationCatalog(record, site) {
     : record.path === "/backend-api/conversations");
 }
 
+function isRenameRoute(record, site) {
+  return site === "claude"
+    ? record.method === "PUT" && /\/chat_conversations\/[0-9a-f-]{36}$/i.test(record.path)
+    : record.method === "POST" && /\/conversation\/id\/[0-9a-f-]{36}\/rename$/i.test(record.path);
+}
+
+function isRenameRequest(record, site) {
+  const keys = Object.keys(record.request || {});
+  return isRenameRoute(record, site) && keys.length === 1 && keys[0] === (site === "claude" ? "name" : "title");
+}
+
 function isSnapshotRequest(record, site = "chatgpt") {
   if (isConversationCatalog(record, site)) return true;
   if (site === "claude") return record.method === "CACHE" || (record.method === "GET" && /\/chat_conversations\/[0-9a-f-]{36}$/i.test(record.path));
@@ -821,15 +832,14 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
     // Do not re-read a growing JSON snapshot for every fragment (quadratic copying).
     const lastKey = group.at(-1);
     const { [lastKey]: tail } = await chrome.storage.local.get(lastKey);
-    if (isSnapshotRequest(tail, site) && tail.kind !== "end" && !includeUnfinished) continue;
+    if ((isSnapshotRequest(tail, site) || isRenameRoute(tail, site)) && tail.kind !== "end" && !includeUnfinished) continue;
     const stored = await chrome.storage.local.get(group);
     const records = group.map((key) => stored[key]);
     const first = records[0];
     const scopedRoot = site === "claude" && first.organizationId ? await root.getDirectoryHandle(first.organizationId, { create: true }) : root;
     const end = records.find((r) => r.kind === "end");
     const contiguous = records[0].index === 0 && records.every((r, index) => r.index === index);
-    if (isSnapshotRequest(first, site) && !end && !includeUnfinished) continue;
-    if (isSnapshotRequest(first, site) && !contiguous && !includeUnfinished) continue;
+    if ((isSnapshotRequest(first, site) || isRenameRoute(first, site)) && (!end || !contiguous) && !includeUnfinished) continue;
     if (isConversationCatalog(first, site)) {
       if (end?.complete && contiguous && records.some((r) => r.kind === "headers" && r.status === 200)) {
         let entries;
@@ -883,7 +893,7 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
       const id = site === "claude"
         ? first.path.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi)?.at(-1) || first.pageConversationId
         : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1] || first.pageConversationId;
-      if (UUID.test(id || "") && (site !== "claude" || first.organizationId)) {
+      if (UUID.test(id || "") && (site !== "claude" || first.organizationId) && !isRenameRequest(first, site)) {
         const stateKey = `${site}-state:${first.organizationId ? `${first.organizationId}:` : ""}${id}`;
         const { [stateKey]: state = {} } = await chrome.storage.local.get(stateKey);
         await chrome.storage.local.set({ [stateKey]: { ...state, lastEventAt: first.receivedAt, provisional: true } });

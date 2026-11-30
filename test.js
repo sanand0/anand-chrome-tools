@@ -1220,6 +1220,30 @@ test("ChatGPT catalog keeps observed titles and merges numeric timestamps throug
   assert.equal(raw.dirs.has("events"), false);
 });
 
+test("Sidebar renames are archived as events for the target conversation without marking the transcript provisional", async () => {
+  const h = await workerHarness();
+  const org = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  for (const [site, url, method, request, response, status] of [
+    ["chatgpt", `/backend-api/conversation/id/${h.id}/rename`, "POST", { title: "New title" }, {}, 200],
+    ["claude", `/api/organizations/${org}/chat_conversations/${h.id}`, "PUT", { name: "New name" },
+      { uuid: h.id, name: "New name", updated_at: new Date().toISOString(), chat_messages: [] }, 202],
+  ]) {
+    h.values[`${site}BackupEnabled`] = true;
+    const origin = site === "chatgpt" ? `https://chatgpt.com/c/${other}` : `https://claude.ai/chat/${other}`;
+    const hook = await captureHarness(() => Promise.resolve(new Response(JSON.stringify(response), { status })), origin);
+    assert.equal((await hook.context.fetch(url, { method, body: JSON.stringify(request) })).status, status);
+    const records = await hook.done();
+    for (const record of records) await h.api.receiveChatgptCapture(record, { tab: { id: 2 } }, site);
+    await h.api.serialBackup(() => h.api.flushChatgptCaptures(false, site));
+    const raw = h.root.dirs.get(`${site}-raw`);
+    const files = raw.dirs.get("events").dirs.get(`2-${records[0].captureId}`).files;
+    assert.deepEqual(JSON.parse(files.get("00000.json")).request, request);
+    assert.equal(JSON.parse(files.get("00000.json")).pageConversationId, other);
+    assert.equal(Object.keys(h.values).some(key => key.startsWith(`${site}-state:`)), false);
+  }
+});
+
 test("Claude list pages archive titles separately from native trees, scoped to the URL organization", async () => {
   const h = await workerHarness();
   h.values.claudeBackupEnabled = true;

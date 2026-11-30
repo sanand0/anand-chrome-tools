@@ -56,10 +56,10 @@ The extension can save structured ChatGPT and Claude conversations to your local
 | `<id>.backup.json` alongside the snapshot | Coverage (`tree`, `branch`, or `partial`), hash, and source and capture timing. Check coverage before treating a snapshot as complete. |
 | `versions/<id>/<sha256>.json` beneath the same site or organization folder | Every distinct observed native snapshot or page. |
 | `observations/<tab>-<capture>.json` beneath the same site or organization folder | Snapshot provenance and the decision to accept or hold it. |
-| `<site>-raw/events/<tab>-<capture>/<index>.json` | Raw stream, RPC, and provisional response fragments. Join text chunks in numeric order. For binary chunks, Base64-decode each chunk separately and concatenate the bytes. |
+| `<site>-raw/events/<tab>-<capture>/<index>.json` | Raw stream, RPC, rename, and provisional response fragments. Join text chunks in numeric order. For binary chunks, Base64-decode each chunk separately and concatenate the bytes. |
 | `<site>-raw/diagnostics/<uuid>.json` | Capture, queue, and filesystem failures. |
 
-The raw folders are separate from rendered archives and official exports. `claudecli backup` uses the Claude catalog to title its Markdown exports. Use one browser profile per backup folder.
+The raw folders are separate from rendered archives and official exports. The backup commands use captured list titles and confirmed rename events to update Markdown without reopening a conversation. Use one browser profile per backup folder.
 
 ### Recovery and coverage
 
