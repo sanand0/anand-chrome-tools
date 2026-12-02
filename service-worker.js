@@ -14,7 +14,7 @@ import {
 } from "./meet-recording.js";
 
 const {
-  bookmarkletCode, findBookmarklets, githubTarget, migrateBookmarkletUsage,
+  aiChatTarget, bookmarkletCode, findBookmarklets, githubTarget, migrateBookmarkletUsage,
   parseCommandInput, recentUsageCounts, usageKey,
   chatgptPromotion, chatgptSnapshot, claudeSnapshot,
 } = globalThis.AnandPaletteCore;
@@ -48,6 +48,12 @@ const COMMANDS = [
     "Toggle Github",
     "Switch between a GitHub repository and its GitHub Pages site",
     { keywords: ["GitHub Pages repository repo"] },
+  ),
+  command(
+    "toggle-ai-chat",
+    "Toggle AI Chat",
+    "Switch this ChatGPT or Claude conversation to or from Plutonium",
+    { keywords: ["ChatGPT Claude Plutonium"] },
   ),
   command("title", "Title", "Set a persistent prefix for this page title", {
     commandMode: "title",
@@ -107,6 +113,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.tabs.onRemoved.addListener((tabId, info) => {
   void meetTabClosed(tabId, info).catch(() => {});
+  void chrome.storage.session.remove(`aiChatSite:${tabId}`).catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
@@ -429,6 +436,7 @@ async function runItem(item, tabId) {
   if (item.type === "bookmarklet") return runBookmarklet(item, tabId);
   if (item.id === "command:copy-current-page") return copyCurrentPage(tabId);
   if (item.id === "command:toggle-github") return toggleGithub(tabId);
+  if (item.id === "command:toggle-ai-chat") return toggleAIChat(tabId);
   if (item.id === "command:settings") return chrome.runtime.openOptionsPage();
   throw new Error(`Unknown command: ${item.label}`);
 }
@@ -474,6 +482,20 @@ async function toggleGithub(tabId) {
     if (!response.ok) throw new Error(`No GitHub Pages site found at ${target.url}`);
   }
 
+  await chrome.tabs.update(tabId, { url: target.url });
+}
+
+async function toggleAIChat(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const key = `aiChatSite:${tabId}`;
+  const { [key]: returnSite } = await chrome.storage.session.get(key);
+  const target = aiChatTarget(tab.url || "", returnSite);
+  if (!target) {
+    throw new Error("Open a ChatGPT or Claude conversation, or its matching Plutonium chat.");
+  }
+
+  if (target.site) await chrome.storage.session.set({ [key]: target.site });
+  else await chrome.storage.session.remove(key);
   await chrome.tabs.update(tabId, { url: target.url });
 }
 

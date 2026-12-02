@@ -7,6 +7,7 @@ await import("./palette-core.js");
 const {
   bookmarkletCode,
   commandModeItems,
+  aiChatTarget,
   findBookmarklets,
   githubTarget,
   migrateBookmarkletUsage,
@@ -575,6 +576,31 @@ test("Toggle Github maps repositories and standard GitHub Pages sites", () => {
     verify: true,
   });
   assert.equal(githubTarget("https://example.com/"), null);
+});
+
+test("Toggle AI Chat maps ChatGPT and Claude conversations to matching Plutonium chats and back", () => {
+  const plutonium = "https://plutonium.tail87dc61.ts.net:8443/chats/#/c/abc-123";
+  assert.deepEqual(aiChatTarget("https://chatgpt.com/c/abc-123"), {
+    url: plutonium,
+    site: "chatgpt",
+  });
+  assert.deepEqual(aiChatTarget("https://claude.ai/chat/abc-123"), {
+    url: plutonium,
+    site: "claude",
+  });
+  assert.deepEqual(aiChatTarget(plutonium, "chatgpt"), {
+    url: "https://chatgpt.com/c/abc-123",
+    site: null,
+  });
+  assert.deepEqual(aiChatTarget(plutonium, "claude"), {
+    url: "https://claude.ai/chat/abc-123",
+    site: null,
+  });
+  assert.equal(aiChatTarget(plutonium), null);
+  assert.equal(aiChatTarget("https://chatgpt.com/"), null);
+  assert.equal(aiChatTarget("https://chatgpt.com:444/c/abc-123"), null);
+  assert.equal(aiChatTarget("https://plutonium.tail87dc61.ts.net:8443/other/#/c/abc-123", "chatgpt"), null);
+  assert.equal(aiChatTarget("https://example.com/chat/abc-123"), null);
 });
 
 // Native objects stay native: safety decisions never flatten messages or union trees.

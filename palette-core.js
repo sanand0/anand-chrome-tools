@@ -272,6 +272,43 @@
     return { url: `https://github.com/${owner}/${repo || `${owner}.github.io`}`, verify: false };
   }
 
+  function aiChatTarget(rawUrl, returnSite) {
+    let url;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      return null;
+    }
+
+    const plutoniumOrigin = "https://plutonium.tail87dc61.ts.net:8443";
+    let chatId;
+    let site;
+    if (url.origin === plutoniumOrigin && url.pathname === "/chats/") {
+      const match = url.hash.match(/^#\/c\/(.+)$/);
+      if (!match || !["chatgpt", "claude"].includes(returnSite)) return null;
+      chatId = match[1];
+      site = returnSite;
+      return {
+        url: `${site === "claude" ? "https://claude.ai/chat/" : "https://chatgpt.com/c/"}${chatId}`,
+        site: null,
+      };
+    } else if (url.origin === "https://chatgpt.com") {
+      const match = url.pathname.match(/^\/c\/(.+)$/);
+      if (!match) return null;
+      chatId = match[1];
+      site = "chatgpt";
+    } else if (url.origin === "https://claude.ai") {
+      const match = url.pathname.match(/^\/chat\/(.+)$/);
+      if (!match) return null;
+      chatId = match[1];
+      site = "claude";
+    } else {
+      return null;
+    }
+
+    return { url: `${plutoniumOrigin}/chats/#/c/${chatId}`, site };
+  }
+
   // Used only for comparisons. The saved native object is never normalized.
   function chatgptJSON(value) {
     if (Array.isArray(value)) return `[${value.map(chatgptJSON).join(",")}]`;
@@ -400,6 +437,7 @@
     commandModeItems,
     findBookmarklets,
     githubTarget,
+    aiChatTarget,
     migrateBookmarkletUsage,
     recentUsageCounts,
     parseCommandInput,

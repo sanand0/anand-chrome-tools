@@ -1,5 +1,19 @@
 # Prompts
 
+## Add Toggle AI Chat Command, 02 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6-luna --config model_reasoning_effort=high
+-->
+
+Similar to the "Toggle Github" command, add and test a "Toggle AI Chat" command.
+
+This would toggle between: https://chatgpt.com/c/* and https://plutonium.tail87dc61.ts.net:8443/chats/#/c/*
+... and between https://claude.ai/chat/* and https://plutonium.tail87dc61.ts.net:8443/chats/#/c/*
+
+<!-- codex resume 01a23536-658b-7fe1-8155-d26fdeb25501 -->
+
 ## Automate Meet recording, 28 Nov 2026
 
 <!--

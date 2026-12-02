@@ -77,6 +77,7 @@ The raw folders are separate from rendered archives and official exports. The ba
 - **Title clear** — remove the saved prefix for the current page. You can also type `Title clear` directly.
 - **Copy current page** — copy the current page as `[title](URL)`.
 - **Toggle Github** — switch between a GitHub repository and its standard GitHub Pages site when available.
+- **Toggle AI Chat** — switch a ChatGPT or Claude conversation to the matching Plutonium chat and back to the originating service.
 - **Repeat last command** — rerun the last successful repeatable palette item.
 - **Settings** — choose the local data folder, sync pending action logs, and manage caption recording and conversation backups.
 - **Export command logs** — download the recent in-browser command history as TSV.
