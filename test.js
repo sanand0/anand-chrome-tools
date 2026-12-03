@@ -674,6 +674,51 @@ test("ChatGPT hook preserves original promise and page response, including large
   assert.equal(records.at(-1).complete, true);
 });
 
+test("Dots captures room history as a chatcli branch when room identity arrives later", async () => {
+  const w = await workerHarness();
+  w.values.chatgptBackupEnabled = true;
+  const dotsPage = `/dots/${"a".repeat(64)}~${"b".repeat(32)}`;
+  const room = w.id.replaceAll("-", "");
+  const path = `/backend-api/messaging/rooms/${room}`;
+  const item = (id, account_user_id, hour, text) => ({
+    id, account_user_id, role: "user", created_at: `2026-12-04T0${hour}:00:00Z`, content: { text, attachments: [] },
+  });
+  const items = [item("room/1", "owner", 1, "Hello"), item("room/2", "dot", 2, "Hi")];
+  items.push({ ...item("room/3", "dot", 3, "Deleted"), deleted_at: "2026-12-04T04:00:00Z" });
+  const history = { items, prev_cursor: null, next_cursor: null };
+  const detail = { id: room, type: "DM", creator_account_user_id: "owner", members: [{ account_user_id: "owner" }, { account_user_id: "dot" }], assistant_name: "Example Dot", magic_link_url: "DO-NOT-SAVE" };
+  const capture = async (route, body, page = dotsPage) => {
+    const h = await captureHarness(() => Promise.resolve(Response.json(body)), `https://chatgpt.com${page}`);
+    assert.deepEqual(await (await h.context.fetch(route)).json(), body);
+    return h;
+  };
+  const relay = async (h) => {
+    for (const record of await h.done()) await w.api.receiveChatgptCapture(record, { tab: { id: 1 } });
+    await w.api.serialBackup(() => w.api.flushChatgptCaptures());
+  };
+  await relay(await capture(`${path}/messages?limit=30`, history));
+  const raw = w.root.dirs.get("chatgpt-raw");
+  assert.equal(raw.files.has(`${w.id}.json`), false);
+  const metadata = await capture(path, detail);
+  await relay(metadata);
+  assert.doesNotMatch(JSON.stringify(metadata.records), /DO-NOT-SAVE/);
+  const saved = JSON.parse(raw.files.get(`${w.id}.json`));
+  assert.equal(saved.conversation_id, w.id);
+  assert.equal(saved.dots_url, `https://chatgpt.com${dotsPage}`);
+  assert.equal(saved.title, "Dots — Example Dot");
+  assert.equal(saved.update_time, Date.parse(items[2].deleted_at) / 1000);
+  assert.deepEqual(saved.messages.map((m) => [m.author.role, ...m.content.parts]), [["user", "Hello"], ["assistant", "Hi"]]);
+  assert.equal(JSON.parse(raw.files.get(`${w.id}.backup.json`)).coverage, "branch");
+  await relay(await capture(`${path}/messages?cursor=older`, { ...history, prev_cursor: "more" }));
+  assert.equal(JSON.parse(raw.files.get(`${w.id}.backup.json`)).coverage, "branch");
+  const versions = [...raw.dirs.get("versions").dirs.get(w.id).files.values()].map(JSON.parse);
+  assert.ok(versions.some((version) => version.page_info.has_previous_page && version.page_info.start_cursor === "more"));
+  for (const [route, page] of [[path, "/"], [`${path}/live`, dotsPage], [`${path}/aeon/prepare`, dotsPage]]) {
+    const h = await capture(route, {}, page);
+    assert.equal(h.records.length, 0);
+  }
+});
+
 test("ChatGPT raw SSE keeps unknown events and omits split transport credentials before relay", async () => {
   const secret = 'data: {"type":"resume_conversation_token","token":"NEVER-PERSIST-THIS"}\r\n\r\n';
   const content = 'event: future\r\ndata: {"unknown":{"nested":[1,"🧬"]}}\r\n\r\ndata: [DONE]\n\n';

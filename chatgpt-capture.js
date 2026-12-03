@@ -11,6 +11,7 @@
   const CHUNK = 128 * 1024;
   const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const GENERATION_PATH = /^\/backend-api\/(?:f\/)?conversation$/;
+  const DOTS_ROOM_PATH = /^\/backend-api\/messaging\/rooms\/[0-9a-f]{32}(\/messages)?$/i;
   const isUUID = (value) => typeof value === "string" && UUID.test(value);
   const original = globalThis.fetch;
   let enabled = true;
@@ -34,16 +35,17 @@
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url, location.href);
     if (url.origin !== location.origin) return null;
     const path = url.pathname;
+    const dots = SITE === "chatgpt" && /^\/dots(?:\/[0-9a-f]{64}~[0-9a-f]{32})?\/?$/i.test(location.pathname) && path.match(DOTS_ROOM_PATH);
     const catalog = SITE === "chatgpt" ? path === "/backend-api/conversations" :
       /^\/api\/organizations\/[0-9a-f-]{36}\/chat_conversations_v2$/i.test(path);
     const rename = /^\/backend-api\/conversation\/id\/[0-9a-f-]{36}\/rename$/i.test(path);
     // Observe only allowed conversation data and a metadata-only list projection.
-    if (SITE === "chatgpt" && !catalog && !rename && !GENERATION_PATH.test(path) &&
+    if (SITE === "chatgpt" && !dots && !catalog && !rename && !GENERATION_PATH.test(path) &&
       !/^\/backend-api\/conversations?\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[a-z_-]+)?$/i.test(path)) return null;
     if (SITE === "claude" && !catalog && !/^\/api\/organizations\/[0-9a-f-]{36}\/chat_conversations\/[0-9a-f-]{36}(?:\/[a-z_-]+)?$/i.test(path) &&
       !/^\/claudeai-rpc\/anthropic\.bard\.api\.v1alpha\.ConversationService\/(?:StreamTimeline|PerformAction)$/.test(path)) return null;
     const method = String(init?.method ?? input?.method ?? "GET").toUpperCase();
-    if (!['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) || (catalog && method !== "GET") || (rename && method !== "POST")) return null;
+    if (!['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) || ((catalog || dots) && method !== "GET") || (rename && method !== "POST")) return null;
     let request = null;
     let requestBodyUnavailable = false;
     if (method !== "GET") {
@@ -59,7 +61,7 @@
       } else requestBodyUnavailable = body != null || input instanceof Request;
     }
     const query = Object.fromEntries([...url.searchParams].filter(([key]) => ["cursor", "before", "after", "limit", "offset", "current_node", "message_id", "num_turns", "include_has_versions", "tree", "rendering_mode", "render_all_tools"].includes(key)));
-    return { path, ...(catalog && { catalog }), query, queryKeys: [...url.searchParams.keys()], method, request, requestBodyUnavailable, pageConversationId: conversationId(), ...(SITE === "claude" ? { organizationId } : {}) };
+    return { path, ...(catalog && { catalog }), ...(dots && { dotsPage: location.pathname }), query, queryKeys: [...url.searchParams.keys()], method, request, requestBodyUnavailable, pageConversationId: conversationId(), ...(SITE === "claude" ? { organizationId } : {}) };
   }
 
   function begin(info) {
@@ -109,13 +111,13 @@
     };
   }
 
-  async function observe(response, catalog, emit, generation) {
+  async function observe(response, { catalog, dotsPage, path }, emit, generation) {
     let reader;
     let buffer = "";
     let timer;
     let bytes = 0;
     let eventBuffer = "";
-    let catalogBody = "";
+    let jsonBody = "";
     let omittedTransportEvents = 0;
     // UTF-8 uses at most three bytes per UTF-16 code unit. Encode only near the limit.
     const oversizedEvent = (text) => text.length > MAX_SSE_BYTES ||
@@ -160,10 +162,29 @@
       const decoder = new TextDecoder();
       const sse = contentType.includes("text/event-stream");
       const consume = (text, final = false) => {
-        if (catalog) {
-          catalogBody += text;
+        if (dotsPage) {
+          jsonBody += text;
           if (final) {
-            const body = JSON.parse(catalogBody);
+            const body = JSON.parse(jsonBody);
+            // Room responses also carry profile details, instructions and invite links.
+            if (!path.endsWith("/messages")) {
+              const { id, type, creator_account_user_id, members, assistant_name } = body;
+              append(JSON.stringify({ id, type, creator_account_user_id, members: members?.map((m) => m.account_user_id), assistant_name }));
+            } else {
+              const { items, prev_cursor, next_cursor } = body;
+              append(JSON.stringify({ prev_cursor, next_cursor, items: items.map((m) => ({
+                id: m.id, role: m.role, account_user_id: m.account_user_id, created_at: m.created_at, updated_at: m.updated_at, deleted_at: m.deleted_at,
+                text: m.deleted_at ? null : m.content?.text,
+                attachments: m.deleted_at ? [] : m.content?.attachments?.map(({ attachment_id, type, name, mime_type }) => ({ attachment_id, type, name, mime_type })),
+              })) }));
+            }
+          }
+          return;
+        }
+        if (catalog) {
+          jsonBody += text;
+          if (final) {
+            const body = JSON.parse(jsonBody);
             const items = SITE === "claude" ? body.data : body.items;
             if (!Array.isArray(items)) throw new Error("Invalid conversation list");
             append(JSON.stringify(items.flatMap((item) => {
@@ -264,7 +285,7 @@
         const emit = begin(info);
         const generation = SITE === "chatgpt" && info.method === "POST" && GENERATION_PATH.test(info.path) ? generationEvidence(info) : null;
         void result.then(
-          (response) => { if (enabled) void observe(response, info.catalog, emit, generation); },
+          (response) => { if (enabled) void observe(response, info, emit, generation); },
           () => emit({ kind: "end", complete: false, reason: "Request rejected", finishedAt: Date.now(),
             ...(generation && { stream: generation.summary("request-rejected") }),
           }),

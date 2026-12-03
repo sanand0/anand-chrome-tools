@@ -1,5 +1,23 @@
 # Prompts
 
+## Track Dots, 04 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+Minimally update the passive capture of required information for Dots at `https://chatgpt.com/dots/`. Feel free to scroll, reload, open in new tab, etc.
+Prefer background operations (see devtools skill). Try and keep it in a format that will be easy for `~/code/scripts/chatcli backup` to use with minimal or no changes, if possible.
+
+---
+
+I reloaded the extension and reloaded the Dots page. I also ran `chatcli backup --sync --verbose` but am not sure where the Docs .md file is...
+Run `chatcli backup --sync --verbose` and verify the capture in ~/Documents/chatgpt/
+If it needs changes, feel free to modify `~/code/scripts/chatcli` minimally to achieve this.
+
+<!-- codex resume 01a23e1c-f608-7d40-8838-529f53192f89 -->
+
 ## Add Toggle AI Chat Command, 02 Dec 2026
 
 <!--

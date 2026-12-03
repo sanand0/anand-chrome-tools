@@ -714,6 +714,7 @@ function errorMessage(error) {
 
 // Passive conversation backups. Queue records have independent keys, so concurrent tabs cannot
 // overwrite each other's pending work. Only disk commits are serialized; no timers/alarms.
+const DOTS_ROOM_PATH = /^\/backend-api\/messaging\/rooms\/([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})(\/messages)?$/i;
 const BACKUP_SITES = {
   chatgpt: { origins: ["https://chatgpt.com"], snapshot: chatgptSnapshot,
     route: /^\/backend-api\/(?:conversation\/id\/[0-9a-f-]{36}\/rename|(?:f\/)?conversations?(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[a-z_-]+)?)?)$/i },
@@ -795,7 +796,7 @@ function isRenameRequest(record, site) {
 function isSnapshotRequest(record, site = "chatgpt") {
   if (isConversationCatalog(record, site)) return true;
   if (site === "claude") return record.method === "CACHE" || (record.method === "GET" && /\/chat_conversations\/[0-9a-f-]{36}$/i.test(record.path));
-  return record.method === "GET" && /^\/backend-api\/conversations?\/[0-9a-f-]{36}(?:\/messages)?$/i.test(record.path);
+  return record.method === "GET" && (DOTS_ROOM_PATH.test(record.path) || /^\/backend-api\/conversations?\/[0-9a-f-]{36}(?:\/messages)?$/i.test(record.path));
 }
 
 async function receiveChatgptCapture(record, sender, site = "chatgpt") {
@@ -803,11 +804,14 @@ async function receiveChatgptCapture(record, sender, site = "chatgpt") {
   if (!chatgptBackupEnabled) throw new Error(`${site} backup is disabled.`);
   // The MAIN world and its messages can be forged by the host page. Constrain paths,
   // filenames, sizes and native IDs here; no page message ever grants a new capability.
+  const dots = site === "chatgpt" && typeof record?.path === "string" && DOTS_ROOM_PATH.exec(record.path);
   if (!record || typeof record.captureId !== "string" || !UUID.test(record.captureId) ||
     !Number.isInteger(record.index) || record.index < 0 || record.index > 4096 ||
     !["start", "headers", "chunk", "diagnostic", "end"].includes(record.kind) || !Number.isFinite(record.startedAt) ||
     !["GET", "POST", "PATCH", "DELETE", "PUT", ...(site === "claude" ? ["CACHE"] : [])].includes(record.method) ||
-    typeof record.path !== "string" || !BACKUP_SITES[site].route.test(record.path) ||
+    typeof record.path !== "string" || (dots ? record.method !== "GET" ||
+      (record.kind === "start" && (typeof record.dotsPage !== "string" || !/^\/dots(?:\/[0-9a-f]{64}~[0-9a-f]{32})?\/?$/i.test(record.dotsPage)))
+      : !BACKUP_SITES[site].route.test(record.path)) ||
     JSON.stringify(record).length > 256 * 1024 || (record.kind === "chunk" && (typeof record.text !== "string" || record.text.length > 128 * 1024))) {
     throw new Error(`Invalid ${site} capture record.`);
   }
@@ -818,7 +822,8 @@ async function receiveChatgptCapture(record, sender, site = "chatgpt") {
     record = { ...record, organizationId: org || (UUID.test(record.organizationId || "") ? record.organizationId : null) };
   }
   // Incorporate the tab into the queue identity so a page cannot collide across tabs.
-  const key = `${site}-pending:${sender.tab.id}:${record.captureId}:${String(record.index).padStart(5, "0")}`;
+  // When both responses are queued, process the room's speaker metadata before its messages.
+  const key = `${site}-pending:${dots && !dots[6] ? "0:" : ""}${sender.tab.id}:${record.captureId}:${String(record.index).padStart(5, "0")}`;
   try {
     await chrome.storage.local.set({ [key]: { ...record, tabId: sender.tab.id, receivedAt: Date.now() }, [`${site}LastObservedAt`]: Date.now() });
     if (record.kind === "start") {
@@ -832,6 +837,38 @@ async function receiveChatgptCapture(record, sender, site = "chatgpt") {
   // Acknowledge durable browser storage first; disk availability never backpressures ChatGPT.
   void serialBackup(() => flushChatgptCaptures(false, site)).catch((error) => backupError(error, {}, site));
   return {};
+}
+
+function dotsSnapshot(value, room, id, page) {
+  if (!Array.isArray(value?.items) || ![value.prev_cursor, value.next_cursor].every((cursor) => cursor === null || typeof cursor === "string")) return null;
+  const messages = [];
+  let updateTime = 0;
+  const ids = new Set();
+  for (const item of value.items) {
+    const created = Date.parse(item?.created_at);
+    if (!Number.isFinite(created) || typeof item.id !== "string" || !item.id || ids.has(item.id) || !room.members.includes(item.account_user_id)) return null;
+    ids.add(item.id);
+    updateTime = Math.max(updateTime, created, Date.parse(item.updated_at) || 0, Date.parse(item.deleted_at) || 0);
+    if (item.deleted_at) continue;
+    const attachments = Array.isArray(item.attachments) ? item.attachments.map((a) => ({
+      id: a?.attachment_id, name: a?.name || a?.type || "File", mime_type: a?.mime_type,
+    })) : [];
+    messages.push({
+      id: item.id, create_time: created / 1000, status: "finished_successfully",
+      author: { role: item.account_user_id === room.creator_account_user_id ? "user" : "assistant" },
+      content: { content_type: "text", parts: typeof item.text === "string" ? [item.text] : [] },
+      ...(attachments.length && { metadata: { attachments } }),
+    });
+  }
+  if (!messages.length) return null;
+  messages.sort((a, b) => a.create_time - b.create_time);
+  return {
+    conversation_id: id, title: room.assistant_name?.trim() ? `Dots — ${room.assistant_name.trim()}` : "Dots",
+    dots_url: `https://chatgpt.com${page}`, update_time: updateTime / 1000,
+    messages, current_node: messages.at(-1).id,
+    page_info: { has_previous_page: value.prev_cursor !== null, has_next_page: value.next_cursor !== null,
+      start_cursor: value.prev_cursor, end_cursor: value.next_cursor },
+  };
 }
 
 async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt") {
@@ -888,12 +925,32 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
     }
     let snapshot = false;
     let snapshotIssue = "";
+    const dots = site === "chatgpt" && DOTS_ROOM_PATH.exec(first.path);
     if (isSnapshotRequest(first, site) && end?.complete && contiguous && records.some((r) => r.kind === "headers" && r.status === 200)) {
-      const raw = records.filter((r) => r.kind === "chunk").map((r) => r.text).join("");
+      let raw = records.filter((r) => r.kind === "chunk").map((r) => r.text).join("");
       let value;
       try { value = JSON.parse(raw); } catch { snapshotIssue = "Malformed JSON response"; }
-      const id = site === "claude" ? first.path.split("/").at(-1) : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1];
-      const info = BACKUP_SITES[site].snapshot(value, id, first.path.endsWith("/messages"), first.cache);
+      const id = dots ? dots.slice(1, 6).join("-").toLowerCase() :
+        site === "claude" ? first.path.split("/").at(-1) : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1];
+      if (dots) {
+        const key = `chatgpt-dots-room:${id}`;
+        if (!dots[6]) {
+          if (value?.id === id.replaceAll("-", "") && value.type === "DM" && typeof value.creator_account_user_id === "string" &&
+            Array.isArray(value.members) && value.members.length === 2 && value.members.every((member) => typeof member === "string" && member) &&
+            value.members[0] !== value.members[1] && value.members.includes(value.creator_account_user_id)) {
+            const { members, creator_account_user_id, assistant_name } = value;
+            await chrome.storage.local.set({ [key]: { members, creator_account_user_id, assistant_name: typeof assistant_name === "string" ? assistant_name : "" } });
+          }
+          await chrome.storage.local.remove(group);
+          continue;
+        }
+        const { [key]: room } = await chrome.storage.local.get(key);
+        if (!room && !includeUnfinished) continue;
+        value = room ? dotsSnapshot(value, room, id, first.dotsPage) : null;
+        if (value) raw = JSON.stringify(value);
+        else snapshotIssue ||= room ? "Unrecognized Dots message history" : "Dots speaker metadata missing; reload the Dot";
+      }
+      const info = BACKUP_SITES[site].snapshot(value, id, !dots && first.path.endsWith("/messages"), first.cache);
       if (info) {
         await saveChatgptSnapshot(scopedRoot, raw, info, { ...first, finishedAt: end.finishedAt }, site);
         snapshot = true;
@@ -958,7 +1015,7 @@ async function saveChatgptSnapshot(root, raw, info, capture, site = "chatgpt") {
     meta = metaText ? JSON.parse(metaText) : null;
     if (currentText) {
       const current = JSON.parse(currentText);
-      const previousInfo = BACKUP_SITES[site].snapshot(current, info.id, meta?.path?.endsWith("/messages"), meta?.cache);
+      const previousInfo = BACKUP_SITES[site].snapshot(current, info.id, meta?.path?.endsWith("/messages") && !DOTS_ROOM_PATH.test(meta.path), meta?.cache);
       const currentHash = await snapshotHash(currentText);
       // Save even a manually replaced current file before considering any overwrite.
       const retained = await readText(history, `${currentHash}.json`);
