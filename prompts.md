@@ -1,5 +1,25 @@
 # Prompts
 
+## Claude New Look, 09 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+Claude.ai has a new look. Check if this extension captures all data fully, or it needs any changes.
+See if `~/code/scripts/claudecli backup` also works. If either needs changes, proceed to implement and test.
+
+---
+
+What's the test failure? Investigate (feel free to check out past sessions for context) and fix.
+
+--- <!-- steering -->
+
+I think I changed hyphens to spaces or something for ~/code/scripts/chatcli - the session log there might help.
+
+<!-- codex resume 01a25b44-1e1d-7a12-8031-8b8128457c58 -->
+
 ## Track Dots, 04 Dec 2026
 
 <!--
