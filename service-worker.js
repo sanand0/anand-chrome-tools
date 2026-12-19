@@ -16,7 +16,8 @@ import {
 const {
   aiChatTarget, bookmarkletCode, findBookmarklets, githubTarget, migrateBookmarkletUsage,
   parseCommandInput, recentUsageCounts, usageKey,
-  chatgptPromotion, chatgptSnapshot, claudeSnapshot,
+  applyDotsMessage, applyDuetMessage, chatgptPromotion, chatgptSnapshot, claudeSnapshot,
+  dotsRoomInfo, dotsSnapshot, entityPromotion, entitySnapshot, recognizableAccount,
 } = globalThis.AnandPaletteCore;
 
 const LOG_SYNC_ALARM = "sync-action-logs";
@@ -714,12 +715,29 @@ function errorMessage(error) {
 
 // Passive conversation backups. Queue records have independent keys, so concurrent tabs cannot
 // overwrite each other's pending work. Only disk commits are serialized; no timers/alarms.
-const DOTS_ROOM_PATH = /^\/backend-api\/messaging\/rooms\/([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})(\/messages)?$/i;
+const SAFE_ENTITY_ID = /^[A-Za-z0-9_~.-]{1,160}$/;
+const CHATGPT_ACCOUNT_PATH = /^\/(?:local\/chatgpt-account|backend-api\/(?:me|(?:wham\/)?profiles\/me|wham\/usage|(?:wham\/)?accounts\/check(?:\/v[0-9a-z-]+)?))$/i;
+const CLAUDE_ACCOUNT_PATH = /^\/(?:local\/claude-account|edge-api\/bootstrap\/[0-9a-f-]{36}\/app_start|api\/bootstrap|api\/auth\/current_account)$/i;
+const DOTS_ROOM_PATH = /^\/backend-api\/messaging\/rooms\/([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})(?:\/(messages|live|live\/ws|ws|journal\/catch-up|activity\/topics(?:\/([A-Za-z0-9_~.-]{1,160}))?\/messages))?$/i;
+const DOTS_DM_PATH = /^\/backend-api\/messaging\/dots\/([A-Za-z0-9_~.-]{1,160})\/dm$/i;
+const DOTS_TBO_PATH = /^\/backend-api\/tbo(?:\/(?:primary|by-thread\/([0-9a-f-]{36})|([A-Za-z0-9_~.-]{6,160})(?:\/(threads|root-thread|messaging-room|activity\/header|activity\/topics(?:\/([A-Za-z0-9_~.-]{1,160})(?:\/(items(?:\/[A-Za-z0-9_~.-]{1,160}\/set-status)?|feedback|set-status))?)?|automations(?:\/(set_status|remove|[A-Za-z0-9_-]{4,128}))?))?))?$/i;
+const AUTOMATIONS_PATH = /^\/backend-api\/automations(?:\/(query|save|set_status|remove|([A-Za-z0-9_-]{4,128})(\/ws)?))?$/i;
+const CLAUDE_DUET_PATH = /^\/v1\/code\/(?:aibo\/(?:(project)|(request-cards:list)|channels\/(chan_[A-Za-z0-9_-]{8,96})\/(tasks|new-project-card:answer))|channels(?:\/(chan_[A-Za-z0-9_-]{8,96})(?:\/(timeline|artifacts|threads(?:\/(cmsg_[A-Za-z0-9_-]{8,96}))?|messages(?:\/(stream)|\/(cmsg_[A-Za-z0-9_-]{8,96})(?:\/actions\/[A-Za-z0-9_-]{1,96}\/press)?)?))?)?|sessions(?::(resolve)|\/(watch)|\/((?:cse|session)_[A-Za-z0-9_-]{8,96})(?:\/(events(?:\/stream)?))?)?|triggers(?:\/(trig_[A-Za-z0-9_-]{8,96})(?:\/(run))?)?)$/;
 const BACKUP_SITES = {
-  chatgpt: { origins: ["https://chatgpt.com"], snapshot: chatgptSnapshot,
-    route: /^\/backend-api\/(?:conversation\/id\/[0-9a-f-]{36}\/rename|(?:f\/)?conversations?(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[a-z_-]+)?)?)$/i },
-  claude: { origins: ["https://claude.ai", "https://claude.com"], snapshot: claudeSnapshot,
-    route: /^\/(?:api\/organizations\/[0-9a-f-]{36}\/(?:chat_conversations_v2|chat_conversations\/[0-9a-f-]{36}(?:\/[a-z_-]+)?)|local\/claude-conversation-store\/trees\/[0-9a-f-]{36}\/[0-9a-f-]{36}|claudeai-rpc\/anthropic\.bard\.api\.v1alpha\.ConversationService\/(?:StreamTimeline|PerformAction))$/i },
+  chatgpt: {
+    origins: ["https://chatgpt.com"],
+    snapshot: chatgptSnapshot,
+    route: /^\/(?:local\/chatgpt-account|backend-api\/(?:me|(?:wham\/)?profiles\/me|wham\/usage|(?:wham\/)?accounts\/check(?:\/v[0-9a-z-]+)?|conversation\/id\/[0-9a-f-]{36}\/rename|(?:f\/)?conversations?(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[a-z_-]+)?)?|messaging\/dots\/[A-Za-z0-9_~.-]{1,160}\/dm|tbo(?:\/(?:primary|by-thread\/[0-9a-f-]{36}|[A-Za-z0-9_~.-]{6,160}(?:\/(?:threads|root-thread|messaging-room|activity\/header|activity\/topics(?:\/[A-Za-z0-9_~.-]{1,160}(?:\/(?:items(?:\/[A-Za-z0-9_~.-]{1,160}\/set-status)?|feedback|set-status))?)?|automations(?:\/(?:set_status|remove|[A-Za-z0-9_-]{4,128}))?))?))?|automations(?:\/(?:query|save|set_status|remove|[A-Za-z0-9_-]{4,128}(?:\/ws)?))?))$/i,
+  },
+  claude: {
+    origins: ["https://claude.ai", "https://claude.com"],
+    snapshot: claudeSnapshot,
+    route: new RegExp(`^(?:${[
+      "\\/(?:api\\/organizations\\/[0-9a-f-]{36}\\/(?:chat_conversations_v2|chat_conversations\\/[0-9a-f-]{36}(?:\\/[a-z_-]+)?)|local\\/claude-conversation-store\\/trees\\/[0-9a-f-]{36}\\/[0-9a-f-]{36}|claudeai-rpc\\/anthropic\\.bard\\.api\\.v1alpha\\.ConversationService\\/(?:StreamTimeline|PerformAction))",
+      CLAUDE_ACCOUNT_PATH.source.slice(1, -1),
+      CLAUDE_DUET_PATH.source.slice(1, -1),
+    ].join("|")})$`, "i"),
+  },
 };
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 let backupQueue = Promise.resolve();
@@ -776,6 +794,15 @@ async function configureChatgptCapture(site = "chatgpt") {
   if (scripts.length) await chrome.scripting.registerContentScripts(scripts);
 }
 
+function hexToUuid(raw) {
+  const m = typeof raw === "string" && raw.replaceAll("-", "").toLowerCase().match(/^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/);
+  return m ? m.slice(1, 6).join("-") : null;
+}
+
+function isAccountCapture(record, site) {
+  return site === "claude" ? CLAUDE_ACCOUNT_PATH.test(record.path) : CHATGPT_ACCOUNT_PATH.test(record.path);
+}
+
 function isConversationCatalog(record, site) {
   return record.method === "GET" && (site === "claude"
     ? /^\/api\/organizations\/[0-9a-f-]{36}\/chat_conversations_v2$/i.test(record.path)
@@ -793,37 +820,130 @@ function isRenameRequest(record, site) {
   return isRenameRoute(record, site) && keys.length === 1 && keys[0] === (site === "claude" ? "name" : "title");
 }
 
+function isStreamCapture(record, site = "chatgpt") {
+  if (site === "chatgpt") {
+    return /^\/backend-api\/(?:(?:f\/)?conversation|messaging\/rooms\/[0-9a-f]{32}\/live)$/i.test(record.path);
+  }
+  return /^\/(?:claudeai-rpc\/|api\/organizations\/[0-9a-f-]{36}\/chat_conversations\/[0-9a-f-]{36}\/completion$|v1\/code\/(?:channels\/chan_[A-Za-z0-9_-]{8,96}\/messages\/stream|sessions\/watch|sessions\/(?:cse|session)_[A-Za-z0-9_-]{8,96}\/events\/stream)$)/i.test(record.path);
+}
+
 function isSnapshotRequest(record, site = "chatgpt") {
-  if (isConversationCatalog(record, site)) return true;
-  if (site === "claude") return record.method === "CACHE" || (record.method === "GET" && /\/chat_conversations\/[0-9a-f-]{36}$/i.test(record.path));
-  return record.method === "GET" && (DOTS_ROOM_PATH.test(record.path) || /^\/backend-api\/conversations?\/[0-9a-f-]{36}(?:\/messages)?$/i.test(record.path));
+  if (isConversationCatalog(record, site) || isAccountCapture(record, site)) return true;
+  if (site === "claude") {
+    if (record.method === "CACHE" || (record.method === "GET" && /\/chat_conversations\/[0-9a-f-]{36}$/i.test(record.path))) return true;
+    return CLAUDE_DUET_PATH.test(record.path) && !isStreamCapture(record, site);
+  }
+  if (record.method === "WS") return true;
+  if (DOTS_ROOM_PATH.test(record.path)) return !isStreamCapture(record, site);
+  if (DOTS_DM_PATH.test(record.path) || DOTS_TBO_PATH.test(record.path) || AUTOMATIONS_PATH.test(record.path)) return true;
+  return record.method === "GET" && /^\/backend-api\/conversations?\/[0-9a-f-]{36}(?:\/messages)?$/i.test(record.path);
+}
+
+function validDotsRecord(dots, record) {
+  const sub = dots[6] || "";
+  if (record.dotsPage !== undefined && (typeof record.dotsPage !== "string" || !record.dotsPage.startsWith("/") || record.dotsPage.length > 256)) return false;
+  if (!sub) return record.method === "GET";
+  if (sub === "messages") return ["GET", "POST"].includes(record.method);
+  if (sub === "live" || sub === "journal/catch-up") return record.method === "POST";
+  if (sub.startsWith("activity/topics")) return ["GET", "POST"].includes(record.method);
+  if (sub === "ws" || sub === "live/ws") return record.method === "WS";
+  return false;
+}
+
+function resolveAccountFromStore(site, record, store) {
+  const raw = record?.account && typeof record.account === "object" ? record.account : {};
+  const scopeId = site === "claude" ? (record?.organizationId || raw.organizationId) : raw.workspaceId;
+  const known = (scopeId && store?.byScope?.[scopeId]) || store?.default || {};
+  return recognizableAccount(site, raw, known);
+}
+
+async function mergeAccountStore(root, site, payload) {
+  const key = `${site}Accounts`;
+  const { [key]: existing } = await chrome.storage.local.get(key);
+  const store = existing && typeof existing === "object"
+    ? { default: existing.default || null, byScope: { ...(existing.byScope || {}) }, byAccount: { ...(existing.byAccount || {}) } }
+    : { default: null, byScope: {}, byAccount: {} };
+  const before = JSON.stringify(store);
+  const rawAcct = payload?.account && typeof payload.account === "object" ? payload.account : {};
+  const scopes = Array.isArray(payload?.scopes) ? payload.scopes : [];
+  const now = Date.now();
+
+  for (const scope of scopes) {
+    if (!scope || typeof scope !== "object") continue;
+    const scopeId = site === "claude" ? scope.organizationId : scope.workspaceId;
+    if (typeof scopeId !== "string" || !UUID.test(scopeId)) continue;
+    const merged = recognizableAccount(site, { ...rawAcct, ...scope }, store.byScope[scopeId] || store.default || {});
+    if (merged) {
+      store.byScope[scopeId] = merged;
+      store.byAccount[merged.id] = { ...merged, updatedAt: store.byAccount[merged.id]?.updatedAt ?? now };
+    } else {
+      store.byScope[scopeId] = { ...(store.byScope[scopeId] || {}), ...scope };
+    }
+  }
+  const primaryScope = site === "claude" ? rawAcct.organizationId : rawAcct.workspaceId;
+  const primary = recognizableAccount(site, rawAcct, (primaryScope && store.byScope[primaryScope]) || store.default || {});
+  if (primary) {
+    store.default = primary;
+    if (primaryScope && UUID.test(primaryScope)) store.byScope[primaryScope] = primary;
+    store.byAccount[primary.id] = { ...primary, updatedAt: now };
+    for (const [scopeId, item] of Object.entries(store.byScope)) {
+      const enriched = recognizableAccount(site, { ...primary, ...item }, item);
+      if (enriched) {
+        store.byScope[scopeId] = enriched;
+        store.byAccount[enriched.id] = { ...enriched, updatedAt: store.byAccount[enriched.id]?.updatedAt ?? now };
+      }
+    }
+  }
+  if (JSON.stringify(store) !== before) {
+    await chrome.storage.local.set({ [key]: store });
+    if (root && Object.keys(store.byAccount).length > 0) {
+      await writeText(root, "accounts.json", JSON.stringify({ format: 1, site, accounts: store.byAccount, updatedAt: now }));
+    }
+  }
+  return store;
 }
 
 async function receiveChatgptCapture(record, sender, site = "chatgpt") {
-  const { [`${site}BackupEnabled`]: chatgptBackupEnabled } = await chrome.storage.local.get(`${site}BackupEnabled`);
+  const { [`${site}BackupEnabled`]: chatgptBackupEnabled, [`${site}Accounts`]: accountStore } = await chrome.storage.local.get([
+    `${site}BackupEnabled`,
+    `${site}Accounts`,
+  ]);
   if (!chatgptBackupEnabled) throw new Error(`${site} backup is disabled.`);
   // The MAIN world and its messages can be forged by the host page. Constrain paths,
   // filenames, sizes and native IDs here; no page message ever grants a new capability.
   const dots = site === "chatgpt" && typeof record?.path === "string" && DOTS_ROOM_PATH.exec(record.path);
+  const allowedMethods = ["GET", "POST", "PATCH", "DELETE", "PUT", "ACCOUNT", ...(site === "claude" ? ["CACHE"] : ["WS"])];
+  const validMethodRoute = record && typeof record.path === "string" && allowedMethods.includes(record.method) && (
+    record.method === "ACCOUNT" ? record.path === `/local/${site}-account` :
+    record.method === "WS" ? site === "chatgpt" && /\/ws$/i.test(record.path) && (Boolean(dots) || AUTOMATIONS_PATH.test(record.path)) :
+    dots ? validDotsRecord(dots, record) :
+    BACKUP_SITES[site].route.test(record.path)
+  );
   if (!record || typeof record.captureId !== "string" || !UUID.test(record.captureId) ||
     !Number.isInteger(record.index) || record.index < 0 || record.index > 4096 ||
     !["start", "headers", "chunk", "diagnostic", "end"].includes(record.kind) || !Number.isFinite(record.startedAt) ||
-    !["GET", "POST", "PATCH", "DELETE", "PUT", ...(site === "claude" ? ["CACHE"] : [])].includes(record.method) ||
-    typeof record.path !== "string" || (dots ? record.method !== "GET" ||
-      (record.kind === "start" && (typeof record.dotsPage !== "string" || !/^\/dots(?:\/[0-9a-f]{64}~[0-9a-f]{32})?\/?$/i.test(record.dotsPage)))
-      : !BACKUP_SITES[site].route.test(record.path)) ||
+    !validMethodRoute ||
     JSON.stringify(record).length > 256 * 1024 || (record.kind === "chunk" && (typeof record.text !== "string" || record.text.length > 128 * 1024))) {
     throw new Error(`Invalid ${site} capture record.`);
   }
   if (site === "claude") {
-    const org = record.path.match(/\/(?:organizations|trees)\/([0-9a-f-]{36})\//i)?.[1];
+    const org = record.path.match(/^\/(?:api\/organizations|local\/claude-conversation-store\/trees|edge-api\/bootstrap)\/([0-9a-f-]{36})\//i)?.[1];
     if (org && !UUID.test(org)) throw new Error("Invalid Claude organization ID.");
     if (record.method === "CACHE" && (!org || !record.path.startsWith("/local/claude-conversation-store/trees/"))) throw new Error("Invalid Claude cache capture.");
     record = { ...record, organizationId: org || (UUID.test(record.organizationId || "") ? record.organizationId : null) };
   }
+  const resolvedAccount = resolveAccountFromStore(site, record, accountStore);
+  if (resolvedAccount) {
+    record = { ...record, accountId: resolvedAccount.id, account: resolvedAccount };
+  }
   // Incorporate the tab into the queue identity so a page cannot collide across tabs.
-  // When both responses are queued, process the room's speaker metadata before its messages.
-  const key = `${site}-pending:${dots && !dots[6] ? "0:" : ""}${sender.tab.id}:${record.captureId}:${String(record.index).padStart(5, "0")}`;
+  // Order account metadata ("00:") and room/profile speaker metadata ("0:") ahead of messages and tasks.
+  const priority = isAccountCapture(record, site)
+    ? "00:"
+    : (dots && !dots[6]) || DOTS_DM_PATH.test(record.path) || (site === "chatgpt" && record.method === "GET" && /^\/backend-api\/tbo(?:\/[^/]+)?$/i.test(record.path))
+      ? "0:"
+      : "";
+  const key = `${site}-pending:${priority}${sender.tab.id}:${record.captureId}:${String(record.index).padStart(5, "0")}`;
   try {
     await chrome.storage.local.set({ [key]: { ...record, tabId: sender.tab.id, receivedAt: Date.now() }, [`${site}LastObservedAt`]: Date.now() });
     if (record.kind === "start") {
@@ -839,36 +959,517 @@ async function receiveChatgptCapture(record, sender, site = "chatgpt") {
   return {};
 }
 
-function dotsSnapshot(value, room, id, page) {
-  if (!Array.isArray(value?.items) || ![value.prev_cursor, value.next_cursor].every((cursor) => cursor === null || typeof cursor === "string")) return null;
-  const messages = [];
-  let updateTime = 0;
-  const ids = new Set();
-  for (const item of value.items) {
-    const created = Date.parse(item?.created_at);
-    if (!Number.isFinite(created) || typeof item.id !== "string" || !item.id || ids.has(item.id) || !room.members.includes(item.account_user_id)) return null;
-    ids.add(item.id);
-    updateTime = Math.max(updateTime, created, Date.parse(item.updated_at) || 0, Date.parse(item.deleted_at) || 0);
-    if (item.deleted_at) continue;
-    const attachments = Array.isArray(item.attachments) ? item.attachments.map((a) => ({
-      id: a?.attachment_id, name: a?.name || a?.type || "File", mime_type: a?.mime_type,
-    })) : [];
-    messages.push({
-      id: item.id, create_time: created / 1000, status: "finished_successfully",
-      author: { role: item.account_user_id === room.creator_account_user_id ? "user" : "assistant" },
-      content: { content_type: "text", parts: typeof item.text === "string" ? [item.text] : [] },
-      ...(attachments.length && { metadata: { attachments } }),
-    });
+function parseSseJsonBlocks(text) {
+  const out = [];
+  for (const block of String(text || "").split(/\r?\n\r?\n/)) {
+    const lines = block.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, ""));
+    if (!lines.length) continue;
+    const body = lines.join("\n").trim();
+    if (!body || body === "[DONE]") continue;
+    try { out.push(JSON.parse(body)); } catch { /* Ignore non-JSON frames. */ }
   }
-  if (!messages.length) return null;
-  messages.sort((a, b) => a.create_time - b.create_time);
-  return {
-    conversation_id: id, title: room.assistant_name?.trim() ? `Dots — ${room.assistant_name.trim()}` : "Dots",
-    dots_url: `https://chatgpt.com${page}`, update_time: updateTime / 1000,
-    messages, current_node: messages.at(-1).id,
-    page_info: { has_previous_page: value.prev_cursor !== null, has_next_page: value.next_cursor !== null,
-      start_cursor: value.prev_cursor, end_cursor: value.next_cursor },
+  return out;
+}
+
+async function updateAdditiveCatalog(dir, entries, accountId = null) {
+  if (!entries.length) return;
+  let catalog = {};
+  try {
+    const raw = await readText(dir, "catalog.json");
+    if (raw) catalog = JSON.parse(raw);
+  } catch { catalog = {}; }
+  let changed = false;
+  for (const item of entries) {
+    const { id, updateTime, title, ...rest } = item || {};
+    if (typeof id !== "string" || !SAFE_ENTITY_ID.test(id)) continue;
+    const old = catalog[id] && typeof catalog[id] === "object" ? catalog[id] : {};
+    const oldTime = Number.isFinite(old.updateTime) ? old.updateTime : -Infinity;
+    const hasTime = Number.isFinite(updateTime);
+    if (hasTime && updateTime < oldTime) continue;
+    const next = {
+      ...old,
+      ...(hasTime ? { updateTime } : {}),
+      title: typeof title === "string" && title.trim() ? title : (old.title ?? null),
+      ...rest,
+      ...((accountId || old.accountId) ? { accountId: accountId || old.accountId } : {}),
+    };
+    if (JSON.stringify(next) !== JSON.stringify(old)) {
+      catalog[id] = next;
+      changed = true;
+    }
+  }
+  if (changed) await writeText(dir, "catalog.json", JSON.stringify(catalog));
+}
+
+async function saveEntity(dir, kind, value, expectedId, capture, site, { statePrefix = "", stateKind = "aux", rawOverride = null, extraMeta = null } = {}) {
+  const info = entitySnapshot(kind, value, expectedId, capture.query);
+  if (!info) return false;
+  const raw = rawOverride ?? JSON.stringify(value);
+  await saveChatgptSnapshot(dir, raw, info, capture, site, {
+    classify: (cur, id, meta) => entitySnapshot(kind, cur, id, meta?.query),
+    promote: entityPromotion,
+    statePrefix,
+    stateKind,
+    extraMeta,
+  });
+  return true;
+}
+
+async function saveDotsRoomInfo(roomUuid, rawValue, extraFields = {}) {
+  const key = `chatgpt-dots-room:${roomUuid}`;
+  const { [key]: existing } = await chrome.storage.local.get(key);
+  const next = dotsRoomInfo(rawValue, roomUuid, existing);
+  if (next) {
+    const merged = { ...(existing || {}), ...next, ...extraFields };
+    await chrome.storage.local.set({ [key]: merged });
+    return merged;
+  }
+  if (existing && Object.keys(extraFields).length) {
+    const merged = { ...existing, ...extraFields };
+    await chrome.storage.local.set({ [key]: merged });
+    return merged;
+  }
+  return existing || null;
+}
+
+async function applyLiveDotsRoomMessage(root, roomUuid, rawEvent, capture, accountId) {
+  const key = `chatgpt-dots-room:${roomUuid}`;
+  const { [key]: room } = await chrome.storage.local.get(key);
+  if (!room) return false;
+  let current = null;
+  try {
+    const currentText = await readText(root, `${roomUuid}.json`);
+    if (currentText) current = JSON.parse(currentText);
+  } catch { return false; }
+  const updated = applyDotsMessage(current, rawEvent, room, roomUuid, capture.dotsPage, accountId);
+  if (!updated) return false;
+  const raw = JSON.stringify(updated);
+  const info = chatgptSnapshot(updated, roomUuid, false);
+  if (!info) return false;
+  await saveChatgptSnapshot(root, raw, info, capture, "chatgpt");
+  return true;
+}
+
+async function applyLiveDuetChannelMessages(duetRoot, chanId, candidates, capture, orgPrefix) {
+  const channelsDir = await duetRoot.getDirectoryHandle("channels", { create: true });
+  let current = null;
+  try {
+    const currentText = await readText(channelsDir, `${chanId}.json`);
+    if (currentText) current = JSON.parse(currentText);
+  } catch { return false; }
+  let updated = current;
+  let applied = false;
+  for (const msg of candidates) {
+    const next = applyDuetMessage(updated, msg, chanId);
+    if (next) {
+      updated = next;
+      applied = true;
+    }
+  }
+  if (!applied || !updated) return false;
+  return saveEntity(channelsDir, "duet-channel", updated, chanId, { ...capture, query: {} }, "claude", {
+    statePrefix: `${orgPrefix}duet-channel:`,
+    stateKind: "conversation",
+  });
+}
+
+async function handleDotsAndTasksCapture(root, value, raw, capture, accountId) {
+  const dots = DOTS_ROOM_PATH.exec(capture.path);
+  if (dots) {
+    const roomUuid = dots.slice(1, 6).join("-").toLowerCase();
+    const sub = dots[6] || "";
+    if (!sub && capture.method === "GET") {
+      const room = await saveDotsRoomInfo(roomUuid, value);
+      if (!room) return { handled: true, archiveEvent: false };
+      return { handled: true, archiveEvent: false };
+    }
+    if (sub === "messages" && capture.method === "POST") {
+      await applyLiveDotsRoomMessage(root, roomUuid, value, capture, accountId);
+      return { handled: true, archiveEvent: true };
+    }
+    if (sub === "ws" && capture.method === "WS") {
+      const evType = value?.type;
+      if (evType === "calpico-room-update" && value.payload?.room) {
+        await saveDotsRoomInfo(roomUuid, value.payload.room);
+      } else if (["calpico-message-add", "calpico-message-update", "calpico-message-activity-topics-updated"].includes(evType)) {
+        await applyLiveDotsRoomMessage(root, roomUuid, value, capture, accountId);
+      }
+      return { handled: true, archiveEvent: true };
+    }
+    if (sub === "live/ws" && capture.method === "WS") {
+      const dotsDir = await root.getDirectoryHandle("dots", { create: true });
+      const roomsDir = await dotsDir.getDirectoryHandle("rooms", { create: true });
+      await saveEntity(roomsDir, "dot-room-live", value, `${roomUuid}-live`, capture, "chatgpt", { statePrefix: "dots-live:", stateKind: "aux", rawOverride: raw });
+      return { handled: true, archiveEvent: true };
+    }
+    if (sub.startsWith("activity/topics") && capture.method === "GET") {
+      const topicId = dots[7] || capture.query?.topic_id || "all";
+      const dotsDir = await root.getDirectoryHandle("dots", { create: true });
+      const topicsDir = await dotsDir.getDirectoryHandle("topics", { create: true });
+      const ok = await saveEntity(topicsDir, "dot-topic-messages", value, `${topicId}-messages`, capture, "chatgpt", { statePrefix: "dot-topic-msg:", stateKind: "aux", rawOverride: raw });
+      return { handled: ok, archiveEvent: !ok };
+    }
+    return { handled: true, archiveEvent: true };
+  }
+
+  if (DOTS_DM_PATH.test(capture.path)) {
+    const roomObj = value?.room ?? value;
+    const roomUuid = hexToUuid(roomObj?.id);
+    if (roomUuid) await saveDotsRoomInfo(roomUuid, roomObj);
+    return { handled: true, archiveEvent: true };
+  }
+
+  const tbo = DOTS_TBO_PATH.exec(capture.path);
+  if (tbo) {
+    const dotsDir = await root.getDirectoryHandle("dots", { create: true });
+    const tboId = tbo[2];
+    const sub = tbo[3] || "";
+    const syncDotProfile = async (dot, rawProfile = null) => {
+      if (!dot || typeof dot?.id !== "string" || !SAFE_ENTITY_ID.test(dot.id)) return false;
+      const roomUuid = hexToUuid(dot.messaging_room_id);
+      if (roomUuid) {
+        await saveDotsRoomInfo(roomUuid, null, {
+          ...(typeof dot.display_name === "string" && dot.display_name.trim() ? { assistant_name: dot.display_name.trim() } : {}),
+          aeon_id: dot.id,
+        });
+      }
+      const snap = entitySnapshot("dot-profile", dot, dot.id);
+      if (snap) {
+        await updateAdditiveCatalog(dotsDir, [{
+          id: dot.id,
+          title: dot.display_name ?? dot.name ?? null,
+          updateTime: snap.updateTime,
+          ...(roomUuid ? { roomId: roomUuid } : {}),
+        }], accountId);
+      }
+      return saveEntity(dotsDir, "dot-profile", dot, dot.id, capture, "chatgpt", { statePrefix: "dot:", stateKind: "aux", rawOverride: rawProfile });
+    };
+
+    if (!sub && capture.method === "GET") {
+      if (Array.isArray(value?.items)) {
+        for (const dot of value.items) await syncDotProfile(dot);
+        return { handled: true, archiveEvent: false };
+      }
+      if (typeof value?.id === "string") {
+        const ok = await syncDotProfile(value, raw);
+        return { handled: ok, archiveEvent: !ok };
+      }
+    }
+    if (sub === "threads" && tboId && capture.method === "GET") {
+      const ok = await saveEntity(dotsDir, "dot-threads", value, `${tboId}-threads`, capture, "chatgpt", { statePrefix: "dot-threads:", stateKind: "aux", rawOverride: raw });
+      return { handled: ok, archiveEvent: !ok };
+    }
+    if (sub === "activity/header" && tboId && capture.method === "GET") {
+      const topicsDir = await dotsDir.getDirectoryHandle("topics", { create: true });
+      const ok = await saveEntity(topicsDir, "dot-activity-header", value, `${tboId}-header`, capture, "chatgpt", { statePrefix: "dot-header:", stateKind: "aux", rawOverride: raw });
+      return { handled: ok, archiveEvent: !ok };
+    }
+    if (sub.startsWith("activity/topics") && tboId) {
+      const topicsDir = await dotsDir.getDirectoryHandle("topics", { create: true });
+      const topicId = tbo[4];
+      const topicLeaf = tbo[5] || "";
+      if (!topicId && capture.method === "GET") {
+        const list = value?.data ?? value?.items;
+        if (!Array.isArray(list)) return { handled: false, archiveEvent: true };
+        const entries = [];
+        for (const topic of list) {
+          if (typeof topic?.id !== "string" || !SAFE_ENTITY_ID.test(topic.id)) continue;
+          const snap = entitySnapshot("dot-topic", { ...topic, _listSummary: true }, topic.id);
+          if (snap) {
+            entries.push({
+              id: topic.id,
+              title: topic.title ?? null,
+              status: topic.status ?? null,
+              dotId: tboId,
+              ...(topic.automation_id ? { automationId: topic.automation_id } : {}),
+              updateTime: snap.updateTime,
+            });
+          }
+          await saveEntity(topicsDir, "dot-topic", { ...topic, _listSummary: true }, topic.id, capture, "chatgpt", { statePrefix: "dot-topic:", stateKind: "task" });
+        }
+        await updateAdditiveCatalog(topicsDir, entries, accountId);
+        return { handled: true, archiveEvent: false };
+      }
+      if (topicId && !topicLeaf && capture.method === "GET") {
+        const snap = entitySnapshot("dot-topic", value, topicId, capture.query);
+        if (snap) {
+          await updateAdditiveCatalog(topicsDir, [{
+            id: topicId, title: value.title ?? null, status: value.status ?? null, dotId: tboId,
+            ...(value.automation_id ? { automationId: value.automation_id } : {}), updateTime: snap.updateTime,
+          }], accountId);
+        }
+        const ok = await saveEntity(topicsDir, "dot-topic", value, topicId, capture, "chatgpt", { statePrefix: "dot-topic:", stateKind: "task", rawOverride: raw });
+        return { handled: ok, archiveEvent: !ok };
+      }
+      if (topicId && topicLeaf === "items" && capture.method === "GET") {
+        if (value?.topic?.id === topicId) {
+          const topicPayload = !value.next_cursor && value.refreshFailed !== true ? value.topic : { ...value.topic, _listSummary: true };
+          const tSnap = entitySnapshot("dot-topic", topicPayload, topicId, capture.query);
+          if (tSnap) {
+            await updateAdditiveCatalog(topicsDir, [{
+              id: topicId, title: value.topic.title ?? null, status: value.topic.status ?? null, dotId: tboId,
+              ...(value.topic.automation_id ? { automationId: value.topic.automation_id } : {}), updateTime: tSnap.updateTime,
+            }], accountId);
+          }
+          await saveEntity(topicsDir, "dot-topic", topicPayload, topicId, capture, "chatgpt", { statePrefix: "dot-topic:", stateKind: "task" });
+        }
+        const ok = await saveEntity(topicsDir, "dot-topic-items", value, `${topicId}-items`, capture, "chatgpt", { statePrefix: "dot-topic-items:", stateKind: "aux", rawOverride: raw });
+        return { handled: ok, archiveEvent: !ok };
+      }
+      return { handled: true, archiveEvent: true };
+    }
+    if (sub.startsWith("automations")) {
+      return handleAutomationsValue(root, value, raw, capture, accountId);
+    }
+    if (capture.method !== "GET" && typeof value?.id === "string") await syncDotProfile(value);
+    return { handled: true, archiveEvent: capture.method !== "GET" };
+  }
+
+  if (AUTOMATIONS_PATH.test(capture.path)) {
+    return handleAutomationsValue(root, value, raw, capture, accountId);
+  }
+  return { handled: false, archiveEvent: false };
+}
+
+async function handleAutomationsValue(root, value, raw, capture, accountId) {
+  if (capture.method === "WS") return { handled: true, archiveEvent: true };
+  const tasksDir = await root.getDirectoryHandle("tasks", { create: true });
+  const list = value?.items ?? value?.automations ?? value?.data ?? (Array.isArray(value) ? value : null);
+  const saveOne = async (item, rawItem = null) => {
+    const task = item?.automation && typeof item.automation === "object" ? item.automation : item;
+    if (typeof task?.id !== "string" || !SAFE_ENTITY_ID.test(task.id)) return false;
+    const snap = entitySnapshot("chatgpt-task", item, task.id, capture.query);
+    if (!snap) return false;
+    await updateAdditiveCatalog(tasksDir, [{
+      id: task.id,
+      title: task.title ?? task.name ?? null,
+      enabled: task.is_enabled ?? task.enabled ?? null,
+      updateTime: snap.updateTime,
+    }], accountId);
+    return saveEntity(tasksDir, "chatgpt-task", item, task.id, capture, "chatgpt", { statePrefix: "task:", stateKind: "task", rawOverride: rawItem });
   };
+  if (Array.isArray(list)) {
+    for (const item of list) await saveOne(item);
+    return { handled: true, archiveEvent: capture.method !== "GET" && !capture.path.endsWith("/query") };
+  }
+  const ok = await saveOne(value, raw);
+  return { handled: ok || capture.method !== "GET", archiveEvent: capture.method !== "GET" || !ok };
+}
+
+async function handleClaudeDuetCapture(getScopedRoot, value, raw, capture, accountId, orgPrefix) {
+  const m = CLAUDE_DUET_PATH.exec(capture.path);
+  if (!m) return { handled: false, archiveEvent: false };
+
+  // request-cards:list — suppress empty idle polls without creating directories, persist non-empty pending cards
+  if (m[2] === "request-cards:list") {
+    if (!Array.isArray(value?.entries)) return { handled: false, archiveEvent: true };
+    if (value.entries.length === 0) return { handled: true, archiveEvent: false };
+    const duetRoot = await (await getScopedRoot()).getDirectoryHandle("duet", { create: true });
+    const tasksDir = await duetRoot.getDirectoryHandle("tasks", { create: true });
+    const ok = await saveEntity(tasksDir, "duet-request-cards", value, "request-cards", capture, "claude", {
+      statePrefix: `${orgPrefix}duet-cards:`, stateKind: "aux", rawOverride: raw,
+    });
+    return { handled: ok, archiveEvent: !ok };
+  }
+
+  const duetRoot = await (await getScopedRoot()).getDirectoryHandle("duet", { create: true });
+
+  // aibo/project -> channel metadata + optional initial timeline
+  if (m[1] === "project") {
+    const channelsDir = await duetRoot.getDirectoryHandle("channels", { create: true });
+    let ok = false;
+    if (typeof value?.channel?.id === "string" && SAFE_ENTITY_ID.test(value.channel.id)) {
+      const ch = value.channel;
+      const mSnap = entitySnapshot("duet-channel-meta", ch, `${ch.id}-meta`);
+      if (mSnap) {
+        await updateAdditiveCatalog(channelsDir, [{ id: ch.id, title: ch.name ?? ch.title ?? null, updateTime: mSnap.updateTime }], accountId);
+        ok = await saveEntity(channelsDir, "duet-channel-meta", ch, `${ch.id}-meta`, capture, "claude", { statePrefix: `${orgPrefix}duet-chan-meta:`, stateKind: "aux" });
+      }
+      if (value.timeline && Array.isArray(value.timeline.data)) {
+        ok = (await saveEntity(channelsDir, "duet-channel", value.timeline, ch.id, capture, "claude", {
+          statePrefix: `${orgPrefix}duet-channel:`, stateKind: "conversation",
+        })) || ok;
+      }
+    }
+    return { handled: ok, archiveEvent: !ok };
+  }
+
+  // aibo/channels/<chan>/tasks or new-project-card:answer
+  if (m[3]) {
+    const chanId = m[3];
+    if (m[4] === "tasks" && capture.method === "GET") {
+      if (!Array.isArray(value?.tasks)) return { handled: false, archiveEvent: true };
+      const tasksDir = await duetRoot.getDirectoryHandle("tasks", { create: true });
+      await saveEntity(tasksDir, "duet-tasks-board", value, `${chanId}-tasks`, capture, "claude", {
+        statePrefix: `${orgPrefix}duet-board:`, stateKind: "aux", rawOverride: raw,
+      });
+      const entries = [];
+      for (const task of value.tasks) {
+        if (typeof task?.id !== "string" || !SAFE_ENTITY_ID.test(task.id)) continue;
+        const snap = entitySnapshot("duet-task", task, task.id, capture.query);
+        if (snap) {
+          entries.push({
+            id: task.id,
+            title: task.data?.title ?? task.card?.title ?? null,
+            section: task.data?.section ?? null,
+            done: Boolean(task.data?.done),
+            channelId: chanId,
+            ...(task.data?.threadRootId ? { threadRootId: task.data.threadRootId } : {}),
+            ...(task.thread_own_session_id || task.data?.threadOwnSessionId ? { sessionId: task.thread_own_session_id || task.data.threadOwnSessionId } : {}),
+            updateTime: snap.updateTime,
+          });
+        }
+        await saveEntity(tasksDir, "duet-task", task, task.id, capture, "claude", {
+          statePrefix: `${orgPrefix}duet-task:`, stateKind: "task", extraMeta: { channelId: chanId },
+        });
+      }
+      await updateAdditiveCatalog(tasksDir, entries, accountId);
+      return { handled: true, archiveEvent: false };
+    }
+    return { handled: true, archiveEvent: true };
+  }
+
+  // /v1/code/channels*
+  if (capture.path === "/v1/code/channels" && capture.method === "GET") {
+    const list = value?.data ?? (Array.isArray(value) ? value : null);
+    if (!Array.isArray(list)) return { handled: false, archiveEvent: true };
+    const channelsDir = await duetRoot.getDirectoryHandle("channels", { create: true });
+    const entries = [];
+    for (const ch of list) {
+      if (typeof ch?.id !== "string" || !SAFE_ENTITY_ID.test(ch.id)) continue;
+      const snap = entitySnapshot("duet-channel-meta", { ...ch, _listSummary: true }, `${ch.id}-meta`);
+      if (snap) entries.push({ id: ch.id, title: ch.name ?? ch.title ?? null, updateTime: snap.updateTime });
+      await saveEntity(channelsDir, "duet-channel-meta", { ...ch, _listSummary: true }, `${ch.id}-meta`, capture, "claude", { statePrefix: `${orgPrefix}duet-chan-meta:`, stateKind: "aux" });
+    }
+    await updateAdditiveCatalog(channelsDir, entries, accountId);
+    return { handled: true, archiveEvent: false };
+  }
+  if (m[5]) {
+    const chanId = m[5];
+    const sub = m[6] || "";
+    const channelsDir = await duetRoot.getDirectoryHandle("channels", { create: true });
+    if (!sub && capture.method === "GET") {
+      const ch = value?.channel ?? value;
+      const snap = entitySnapshot("duet-channel-meta", value, `${chanId}-meta`);
+      if (snap) await updateAdditiveCatalog(channelsDir, [{ id: chanId, title: ch?.name ?? ch?.title ?? null, updateTime: snap.updateTime }], accountId);
+      const ok = await saveEntity(channelsDir, "duet-channel-meta", value, `${chanId}-meta`, capture, "claude", { statePrefix: `${orgPrefix}duet-chan-meta:`, stateKind: "aux", rawOverride: raw });
+      return { handled: ok, archiveEvent: !ok };
+    }
+    if (sub === "timeline" && capture.method === "GET") {
+      const ok = await saveEntity(channelsDir, "duet-channel", value, chanId, capture, "claude", {
+        statePrefix: `${orgPrefix}duet-channel:`, stateKind: "conversation", rawOverride: raw,
+      });
+      return { handled: ok, archiveEvent: !ok };
+    }
+    if (sub === "artifacts" && capture.method === "GET") {
+      const ok = await saveEntity(channelsDir, "duet-channel-artifacts", value, `${chanId}-artifacts`, capture, "claude", {
+        statePrefix: `${orgPrefix}duet-artifacts:`, stateKind: "aux", rawOverride: raw,
+      });
+      return { handled: ok, archiveEvent: !ok };
+    }
+    if (sub.startsWith("threads") && capture.method === "GET" && m[7]) {
+      const threadId = m[7];
+      const threadsDir = await duetRoot.getDirectoryHandle("threads", { create: true });
+      let taskId = null;
+      const rootBody = value?.data?.[0]?.body;
+      if (typeof rootBody === "string" && rootBody.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(rootBody);
+          if (typeof parsed?.task_id === "string" && SAFE_ENTITY_ID.test(parsed.task_id)) taskId = parsed.task_id;
+        } catch { /* Thread root may be plain JSON text. */ }
+      }
+      const ok = await saveEntity(threadsDir, "duet-thread", value, threadId, capture, "claude", {
+        statePrefix: `${orgPrefix}duet-thread:`,
+        stateKind: taskId ? "aux" : "conversation",
+        rawOverride: raw,
+        extraMeta: { channelId: chanId, ...(taskId ? { taskId } : {}) },
+      });
+      return { handled: ok, archiveEvent: !ok };
+    }
+    if (sub.startsWith("messages")) {
+      const candidate = value?.message ?? value;
+      if (candidate && typeof candidate.id === "string") {
+        await applyLiveDuetChannelMessages(duetRoot, chanId, [candidate], capture, orgPrefix);
+      }
+      return { handled: true, archiveEvent: true };
+    }
+    return { handled: true, archiveEvent: true };
+  }
+
+  // /v1/code/sessions*
+  if (capture.path.startsWith("/v1/code/sessions")) {
+    const sessionsDir = await duetRoot.getDirectoryHandle("sessions", { create: true });
+    const sessionId = m[12];
+    const sub = m[13] || "";
+    const saveSessionItem = async (item, summary = false, rawItem = null) => {
+      const shape = item?.response_shape && typeof item.response_shape === "object" ? item.response_shape : item;
+      const id = shape?.id;
+      if (typeof id !== "string" || !SAFE_ENTITY_ID.test(id)) return false;
+      const payload = summary ? { ...shape, _listSummary: true } : item;
+      const snap = entitySnapshot("duet-session", payload, id, capture.query);
+      if (snap) {
+        await updateAdditiveCatalog(sessionsDir, [{
+          id,
+          title: shape.title ?? null,
+          status: shape.status ?? null,
+          updateTime: snap.updateTime,
+        }], accountId);
+      }
+      return saveEntity(sessionsDir, "duet-session", payload, id, capture, "claude", {
+        statePrefix: `${orgPrefix}duet-session:`, stateKind: "aux", rawOverride: summary ? null : rawItem,
+      });
+    };
+    if (!sessionId) {
+      const list = value?.data ?? value?.sessions ?? (Array.isArray(value) ? value : null);
+      if (Array.isArray(list)) {
+        for (const s of list) await saveSessionItem(s, true);
+        return { handled: true, archiveEvent: false };
+      }
+      const ok = await saveSessionItem(value, false, raw);
+      return { handled: ok, archiveEvent: !ok };
+    }
+    if (!sub && capture.method === "GET") {
+      const ok = await saveSessionItem(value, false, raw);
+      return { handled: ok, archiveEvent: !ok };
+    }
+    if (sub === "events" && capture.method === "GET") {
+      const ok = await saveEntity(sessionsDir, "duet-session-events", value, `${sessionId}-events`, capture, "claude", {
+        statePrefix: `${orgPrefix}duet-session-events:`, stateKind: "aux", rawOverride: raw,
+      });
+      return { handled: ok, archiveEvent: !ok };
+    }
+    return { handled: true, archiveEvent: true };
+  }
+
+  // /v1/code/triggers*
+  if (capture.path.startsWith("/v1/code/triggers")) {
+    const triggersDir = await duetRoot.getDirectoryHandle("triggers", { create: true });
+    const saveTriggerItem = async (trig, rawItem = null) => {
+      if (typeof trig?.id !== "string" || !SAFE_ENTITY_ID.test(trig.id)) return false;
+      const snap = entitySnapshot("duet-trigger", trig, trig.id, capture.query);
+      if (snap) {
+        await updateAdditiveCatalog(triggersDir, [{
+          id: trig.id,
+          title: trig.name ?? trig.title ?? null,
+          enabled: trig.enabled ?? null,
+          lastRunStatus: trig.last_run?.status ?? trig.last_run?.state ?? null,
+          updateTime: snap.updateTime,
+        }], accountId);
+      }
+      return saveEntity(triggersDir, "duet-trigger", trig, trig.id, capture, "claude", {
+        statePrefix: `${orgPrefix}duet-trigger:`, stateKind: "task", rawOverride: rawItem,
+      });
+    };
+    const list = value?.data ?? value?.triggers ?? (Array.isArray(value) ? value : null);
+    if (Array.isArray(list)) {
+      for (const trig of list) await saveTriggerItem(trig);
+      return { handled: true, archiveEvent: capture.method !== "GET" };
+    }
+    const ok = await saveTriggerItem(value?.trigger ?? value, raw);
+    return { handled: ok || capture.method !== "GET", archiveEvent: capture.method !== "GET" || !ok };
+  }
+
+  return { handled: false, archiveEvent: true };
 }
 
 async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt") {
@@ -886,6 +1487,7 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
       await chrome.storage.local.remove(key);
     }
   }
+  let { [`${site}Accounts`]: accountStore } = await chrome.storage.local.get(`${site}Accounts`);
   const groups = Map.groupBy(keys.sort(), (key) => key.slice(0, key.lastIndexOf(":")));
   for (const group of groups.values()) {
     // Do not re-read a growing JSON snapshot for every fragment (quadratic copying).
@@ -895,16 +1497,47 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
     const stored = await chrome.storage.local.get(group);
     const records = group.map((key) => stored[key]);
     const first = records[0];
-    const scopedRoot = site === "claude" && first.organizationId ? await root.getDirectoryHandle(first.organizationId, { create: true }) : root;
     const end = records.find((r) => r.kind === "end");
     const contiguous = records[0].index === 0 && records.every((r, index) => r.index === index);
     if ((isSnapshotRequest(first, site) || isRenameRoute(first, site)) && (!end || !contiguous) && !includeUnfinished) continue;
+
+    if (first.account && typeof first.account === "object") {
+      accountStore = await mergeAccountStore(root, site, { account: first.account });
+    }
+    if (isAccountCapture(first, site)) {
+      if (end?.complete && contiguous && records.some((r) => r.kind === "headers" && r.status === 200)) {
+        try {
+          const payload = JSON.parse(records.filter((r) => r.kind === "chunk").map((r) => r.text).join(""));
+          accountStore = await mergeAccountStore(root, site, payload);
+        } catch { /* Ignore malformed account metadata projection. */ }
+      }
+      await chrome.storage.local.remove(group);
+      continue;
+    }
+
+    const accountInfo = resolveAccountFromStore(site, first, accountStore);
+    const accountId = accountInfo?.id ?? first.accountId ?? null;
+    const effectiveOrgId = site === "claude"
+      ? (first.organizationId || (CLAUDE_DUET_PATH.test(first.path) ? accountInfo?.organizationId || null : null))
+      : null;
+    const getScopedRoot = () => site === "claude" && effectiveOrgId
+      ? root.getDirectoryHandle(effectiveOrgId, { create: true })
+      : Promise.resolve(root);
+    const captureMeta = {
+      ...first,
+      ...(effectiveOrgId ? { organizationId: effectiveOrgId } : {}),
+      ...(accountId ? { accountId } : {}),
+      ...(accountInfo ? { account: accountInfo } : {}),
+      ...(end?.finishedAt !== undefined ? { finishedAt: end.finishedAt } : { finishedAt: Date.now() }),
+    };
+
     if (isConversationCatalog(first, site)) {
       if (end?.complete && contiguous && records.some((r) => r.kind === "headers" && r.status === 200)) {
         let entries;
         try { entries = JSON.parse(records.filter((r) => r.kind === "chunk").map((r) => r.text).join("")); }
         catch { entries = []; }
-        const previous = await readText(scopedRoot, "catalog.json");
+        const targetRoot = await getScopedRoot();
+        const previous = await readText(targetRoot, "catalog.json");
         const catalog = previous ? JSON.parse(previous) : {};
         let changed = false;
         for (const entry of Array.isArray(entries) ? entries : []) {
@@ -914,53 +1547,111 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
           const oldTime = typeof old === "number" ? old : old?.updateTime ?? -Infinity;
           if (site === "claude" && (typeof title !== "string" || !title.trim())) continue;
           const nextTitle = typeof title === "string" ? title : old?.title ?? null;
-          if (updateTime < oldTime || (updateTime === old?.updateTime && nextTitle === old.title)) continue;
-          catalog[id] = { updateTime, title: nextTitle };
+          const nextAccount = accountId || (typeof old === "object" ? old?.accountId : null) || null;
+          const sameEntry = typeof old === "object" && old !== null &&
+            updateTime === old.updateTime && nextTitle === old.title && (nextAccount || undefined) === old.accountId;
+          if (updateTime < oldTime || sameEntry) continue;
+          catalog[id] = { updateTime, title: nextTitle, ...(nextAccount ? { accountId: nextAccount } : {}) };
           changed = true;
         }
-        if (changed) await writeText(scopedRoot, "catalog.json", JSON.stringify(catalog));
+        if (changed) await writeText(targetRoot, "catalog.json", JSON.stringify(catalog));
       }
       await chrome.storage.local.remove(group);
       continue;
     }
+
+    // Extract live SSE updates on long-lived Duet channel streams and Dot live room streams immediately.
+    if (isStreamCapture(first, site)) {
+      const chunkText = records.filter((r) => r.kind === "chunk" && !r.encoding).map((r) => r.text).join("");
+      if (chunkText) {
+        if (site === "claude") {
+          const chanId = first.path.match(/^\/v1\/code\/channels\/(chan_[A-Za-z0-9_-]{8,96})\/messages\/stream$/)?.[1];
+          if (chanId) {
+            const blocks = parseSseJsonBlocks(chunkText);
+            const msgs = blocks.map((b) => b?.message ?? (typeof b?.id === "string" && b.id.startsWith("cmsg_") ? b : b?.data)).filter((m) => typeof m?.id === "string" && m.id.startsWith("cmsg_"));
+            if (msgs.length) {
+              const duetRoot = await (await getScopedRoot()).getDirectoryHandle("duet", { create: true });
+              await applyLiveDuetChannelMessages(duetRoot, chanId, msgs, captureMeta, effectiveOrgId ? `${effectiveOrgId}:` : "");
+            }
+          }
+        } else {
+          const dotsLive = DOTS_ROOM_PATH.exec(first.path);
+          if (dotsLive && dotsLive[6] === "live") {
+            const roomUuid = dotsLive.slice(1, 6).join("-").toLowerCase();
+            const livePayload = parseSseJsonBlocks(chunkText).filter((b) => typeof b?.room_id === "string").at(-1);
+            if (livePayload) {
+              const dotsDir = await root.getDirectoryHandle("dots", { create: true });
+              const roomsDir = await dotsDir.getDirectoryHandle("rooms", { create: true });
+              await saveEntity(roomsDir, "dot-room-live", livePayload, `${roomUuid}-live`, captureMeta, "chatgpt", { statePrefix: "dots-live:", stateKind: "aux" });
+            }
+          }
+        }
+      }
+    }
+
     let snapshot = false;
     let snapshotIssue = "";
     const dots = site === "chatgpt" && DOTS_ROOM_PATH.exec(first.path);
-    if (isSnapshotRequest(first, site) && end?.complete && contiguous && records.some((r) => r.kind === "headers" && r.status === 200)) {
+    const isDotsRoomHistory = Boolean(dots && (!dots[6] || (dots[6] === "messages" && first.method === "GET")));
+    const isCustomEntity = (site === "chatgpt" && !isDotsRoomHistory && (Boolean(dots) || DOTS_DM_PATH.test(first.path) || DOTS_TBO_PATH.test(first.path) || AUTOMATIONS_PATH.test(first.path))) ||
+      (site === "claude" && CLAUDE_DUET_PATH.test(first.path) && !isStreamCapture(first, site));
+
+    if (isCustomEntity && end?.complete && contiguous) {
+      const status = records.find((r) => r.kind === "headers")?.status ?? 0;
+      if (status >= 200 && status < 300) {
+        const raw = records.filter((r) => r.kind === "chunk").map((r) => r.text).join("");
+        let value = null;
+        if (raw.trim()) {
+          try { value = JSON.parse(raw); } catch { snapshotIssue = "Malformed JSON response"; }
+        } else value = {};
+        if (!snapshotIssue) {
+          const res = site === "chatgpt"
+            ? await handleDotsAndTasksCapture(root, value, raw, captureMeta, accountId)
+            : await handleClaudeDuetCapture(getScopedRoot, value, raw, captureMeta, accountId, effectiveOrgId ? `${effectiveOrgId}:` : "");
+          if (res.handled && !res.archiveEvent) snapshot = true;
+          else if (!res.handled) snapshotIssue = "Unrecognized entity payload shape";
+        }
+      }
+    } else if (!isCustomEntity && isSnapshotRequest(first, site) && end?.complete && contiguous && records.some((r) => r.kind === "headers" && r.status === 200)) {
       let raw = records.filter((r) => r.kind === "chunk").map((r) => r.text).join("");
       let value;
       try { value = JSON.parse(raw); } catch { snapshotIssue = "Malformed JSON response"; }
       const id = dots ? dots.slice(1, 6).join("-").toLowerCase() :
         site === "claude" ? first.path.split("/").at(-1) : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1];
       if (dots) {
-        const key = `chatgpt-dots-room:${id}`;
         if (!dots[6]) {
-          if (value?.id === id.replaceAll("-", "") && value.type === "DM" && typeof value.creator_account_user_id === "string" &&
-            Array.isArray(value.members) && value.members.length === 2 && value.members.every((member) => typeof member === "string" && member) &&
-            value.members[0] !== value.members[1] && value.members.includes(value.creator_account_user_id)) {
-            const { members, creator_account_user_id, assistant_name } = value;
-            await chrome.storage.local.set({ [key]: { members, creator_account_user_id, assistant_name: typeof assistant_name === "string" ? assistant_name : "" } });
-          }
+          await saveDotsRoomInfo(id, value);
           await chrome.storage.local.remove(group);
           continue;
         }
+        const key = `chatgpt-dots-room:${id}`;
         const { [key]: room } = await chrome.storage.local.get(key);
         if (!room && !includeUnfinished) continue;
-        value = room ? dotsSnapshot(value, room, id, first.dotsPage) : null;
+        value = room ? dotsSnapshot(value, room, id, first.dotsPage, accountId) : null;
         if (value) raw = JSON.stringify(value);
         else snapshotIssue ||= room ? "Unrecognized Dots message history" : "Dots speaker metadata missing; reload the Dot";
       }
       const info = BACKUP_SITES[site].snapshot(value, id, !dots && first.path.endsWith("/messages"), first.cache);
       if (info) {
-        await saveChatgptSnapshot(scopedRoot, raw, info, { ...first, finishedAt: end.finishedAt }, site);
+        await saveChatgptSnapshot(await getScopedRoot(), raw, info, captureMeta, site);
         snapshot = true;
       } else snapshotIssue ||= "Unrecognized snapshot shape, temporary chat or mismatched native ID";
     }
     if (!snapshot) {
       const events = await root.getDirectoryHandle("events", { create: true });
       const capture = await events.getDirectoryHandle(`${first.tabId}-${first.captureId}`, { create: true });
-      if (isSnapshotRequest(first, site)) {
-        await writeText(capture, "diagnostic.json", JSON.stringify({ format: 1, issue: snapshotIssue || end?.reason || (end?.complete ? "Response is not an accepted 200 JSON snapshot" : "Snapshot fragments incomplete or missing"), httpStatus: records.find((r) => r.kind === "headers")?.status ?? null, receivedAt: Date.now(), hasEnd: Boolean(end), contiguous }));
+      const status = records.find((r) => r.kind === "headers")?.status ?? null;
+      const failedSnapshot = isSnapshotRequest(first, site) && (!end?.complete || !contiguous || Boolean(snapshotIssue) || status === null || status >= 400);
+      if (failedSnapshot) {
+        await writeText(capture, "diagnostic.json", JSON.stringify({
+          format: 1,
+          issue: snapshotIssue || end?.reason || (end?.complete ? "Response is not an accepted 200 JSON snapshot" : "Snapshot fragments incomplete or missing"),
+          httpStatus: status,
+          receivedAt: Date.now(),
+          hasEnd: Boolean(end),
+          contiguous,
+          ...(accountId ? { accountId } : {}),
+        }));
       }
       for (const record of records) {
         const filename = `${String(record.index).padStart(5, "0")}.json`;
@@ -969,13 +1660,20 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
         if (existing && existing !== text) throw new Error("Conflicting raw capture record; preserved pending data.");
         if (!existing) await writeText(capture, filename, text);
       }
-      const id = site === "claude"
-        ? first.path.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi)?.at(-1) || first.pageConversationId
-        : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1] || first.pageConversationId;
-      if (UUID.test(id || "") && (site !== "claude" || first.organizationId) && !isRenameRequest(first, site)) {
-        const stateKey = `${site}-state:${first.organizationId ? `${first.organizationId}:` : ""}${id}`;
-        const { [stateKey]: state = {} } = await chrome.storage.local.get(stateKey);
-        await chrome.storage.local.set({ [stateKey]: { ...state, lastEventAt: first.receivedAt, provisional: true } });
+      if (!isCustomEntity || failedSnapshot) {
+        const duetChan = site === "claude" ? first.path.match(/\/channels\/(chan_[A-Za-z0-9_-]{8,96})/)?.[1] : null;
+        const id = duetChan || (site === "claude"
+          ? first.path.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi)?.at(-1) || first.pageConversationId
+          : (dots ? dots.slice(1, 6).join("-").toLowerCase() : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1]) || first.pageConversationId);
+        if (duetChan) {
+          const stateKey = `claude-state:${effectiveOrgId ? `${effectiveOrgId}:` : ""}duet-channel:${duetChan}`;
+          const { [stateKey]: state = {} } = await chrome.storage.local.get(stateKey);
+          await chrome.storage.local.set({ [stateKey]: { ...state, lastEventAt: first.receivedAt, provisional: failedSnapshot || !state.hash || Boolean(state.provisional) } });
+        } else if (UUID.test(id || "") && (site !== "claude" || effectiveOrgId) && !isRenameRequest(first, site) && !(dots && (dots[6] === "ws" || dots[6] === "messages" && first.method === "POST"))) {
+          const stateKey = `${site}-state:${effectiveOrgId ? `${effectiveOrgId}:` : ""}${id}`;
+          const { [stateKey]: state = {} } = await chrome.storage.local.get(stateKey);
+          await chrome.storage.local.set({ [stateKey]: { ...state, lastEventAt: first.receivedAt, provisional: true } });
+        }
       }
     }
     // The filesystem write commits before acknowledgement. A crash can replay an identical
@@ -994,7 +1692,11 @@ async function snapshotHash(raw) {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function saveChatgptSnapshot(root, raw, info, capture, site = "chatgpt") {
+async function saveChatgptSnapshot(root, raw, info, capture, site = "chatgpt", options = {}) {
+  const classify = options.classify || ((current, expectedId, meta) => BACKUP_SITES[site].snapshot(
+    current, expectedId, meta?.path?.endsWith("/messages") && !DOTS_ROOM_PATH.test(meta.path), meta?.cache,
+  ));
+  const promote = options.promote || chatgptPromotion;
   const hash = await snapshotHash(raw);
   const versions = await root.getDirectoryHandle("versions", { create: true });
   const history = await versions.getDirectoryHandle(info.id, { create: true });
@@ -1015,7 +1717,7 @@ async function saveChatgptSnapshot(root, raw, info, capture, site = "chatgpt") {
     meta = metaText ? JSON.parse(metaText) : null;
     if (currentText) {
       const current = JSON.parse(currentText);
-      const previousInfo = BACKUP_SITES[site].snapshot(current, info.id, meta?.path?.endsWith("/messages") && !DOTS_ROOM_PATH.test(meta.path), meta?.cache);
+      const previousInfo = classify(current, info.id, meta);
       const currentHash = await snapshotHash(currentText);
       // Save even a manually replaced current file before considering any overwrite.
       const retained = await readText(history, `${currentHash}.json`);
@@ -1031,12 +1733,15 @@ async function saveChatgptSnapshot(root, raw, info, capture, site = "chatgpt") {
     reason = "unreadable-current-or-metadata";
   }
   const next = { ...info, startedAt: capture.startedAt, finishedAt: capture.finishedAt };
-  reason ??= chatgptPromotion(previous, next);
+  reason ??= promote(previous, next);
   const provenance = {
     hash, coverage: info.coverage, startedAt: capture.startedAt, finishedAt: capture.finishedAt,
     updateTime: info.updateTime, path: capture.path, captureId: capture.captureId, tabId: capture.tabId,
     query: capture.query || {}, queryKeys: capture.queryKeys || [], format: 1,
     ...(capture.organizationId ? { organizationId: capture.organizationId } : {}),
+    ...(capture.accountId ? { accountId: capture.accountId } : {}),
+    ...(capture.account ? { account: capture.account } : {}),
+    ...(options.extraMeta ? options.extraMeta : {}),
     ...(capture.cache ? { cache: capture.cache, source: "indexeddb" } : {}),
   };
   // One tiny observation record per request, including duplicate observations and holds.
@@ -1046,14 +1751,18 @@ async function saveChatgptSnapshot(root, raw, info, capture, site = "chatgpt") {
   if (promotes) {
     await writeText(root, filename, raw);
     await writeText(root, metaName, JSON.stringify(provenance));
-  } else if (reason === "unchanged" && (!meta || meta.hash !== hash || capture.startedAt > meta.finishedAt)) {
+  } else if (reason === "unchanged" && (!meta || meta.hash !== hash || capture.startedAt > meta.finishedAt || (capture.accountId && !meta.accountId))) {
     await writeText(root, metaName, JSON.stringify(provenance));
   }
-  const stateKey = `${site}-state:${capture.organizationId ? `${capture.organizationId}:` : ""}${info.id}`;
+  const stateScope = options.statePrefix ?? (capture.organizationId ? `${capture.organizationId}:` : "");
+  const stateKind = options.stateKind || "conversation";
+  const stateKey = `${site}-state:${stateScope}${info.id}`;
   const { [stateKey]: state = {} } = await chrome.storage.local.get(stateKey);
   const accepted = promotes || reason === "unchanged";
-  const integrityError = ["unreadable-current-or-metadata", "current-metadata-mismatch", "corrupt-previous-version"].includes(reason) ? reason : null;
+  const integrityError = ["unreadable-current-or-metadata", "corrupt-previous-version", "current-metadata-mismatch"].includes(reason) ? reason : null;
   await chrome.storage.local.set({ [stateKey]: {
+    ...(stateKind !== "conversation" ? { kind: stateKind } : {}),
+    ...(capture.accountId || state.accountId ? { accountId: capture.accountId || state.accountId } : {}),
     lastEventAt: state.lastEventAt, lastSnapshotAt: Date.now(), coverage: accepted ? info.coverage : state.coverage,
     provisional: info.coverage === "partial" || (!accepted && Boolean(state.provisional)), integrityError,
     hash: accepted ? hash : state.hash, lastAcceptedAt: accepted ? Date.now() : state.lastAcceptedAt,

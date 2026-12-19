@@ -428,11 +428,460 @@
     return { id, coverage, messages, updateTime: Number.isFinite(updateTime) ? updateTime : null, ...(typeof cache.fetchedAt === "number" ? { fetchedAt: cache.fetchedAt } : {}) };
   }
 
+  const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const SAFE_ENTITY_ID = /^(?!(?:catalog|versions|observations|events|diagnostics)$)[A-Za-z0-9_-]{4,120}(?:~[A-Za-z0-9_-]{4,120})?$/;
+  const cleanLine = (value, max = 160) => {
+    if (typeof value !== "string") return null;
+    const text = value.replace(/[\r\n\t]+/g, " ").trim();
+    return text && text.length <= max ? text : null;
+  };
+  const cleanEmail = (value) => {
+    const text = cleanLine(value, 160)?.toLowerCase() ?? null;
+    return text && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text) ? text : null;
+  };
+  const parseMs = (value) => {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value > 1e12 ? value : value * 1000;
+    if (typeof value === "string" && value) {
+      if (/^\d{10,16}$/.test(value)) {
+        const num = Number(value);
+        return num > 1e12 ? num : num * 1000;
+      }
+      const parsed = Date.parse(value);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return null;
+  };
+  const maxTimestamp = (values, seconds = false) => {
+    let best = null;
+    for (const item of values) {
+      const ms = parseMs(item);
+      if (ms !== null && (best === null || ms > best)) best = ms;
+    }
+    return best === null ? null : seconds ? best / 1000 : best;
+  };
+
+  // Prefer human-recognizable email (plus non-personal workspace when present), falling back to stable IDs.
+  function recognizableAccount(site, raw = {}, known = {}) {
+    const email = cleanEmail(raw?.email) ?? cleanEmail(known?.email);
+    const name = cleanLine(raw?.name, 120) ?? cleanLine(known?.name, 120);
+    if (site === "claude") {
+      const accountUuid = [raw?.accountUuid, known?.accountUuid].find((v) => typeof v === "string" && UUID_RE.test(v)) ?? null;
+      const taggedId = [raw?.taggedId, known?.taggedId].find((v) => typeof v === "string" && /^user_[A-Za-z0-9]{8,64}$/.test(v)) ?? null;
+      const organizationId = [raw?.organizationId, known?.organizationId].find((v) => typeof v === "string" && UUID_RE.test(v)) ?? null;
+      const organizationName = cleanLine(raw?.organizationName, 120) ?? cleanLine(known?.organizationName, 120);
+      const id = email ?? organizationName ?? accountUuid ?? taggedId;
+      if (!id) return null;
+      return {
+        id,
+        ...(email && { email }),
+        ...(name && { name }),
+        ...(accountUuid && { accountUuid }),
+        ...(taggedId && { taggedId }),
+        ...(organizationId && { organizationId }),
+        ...(organizationName && { organizationName }),
+      };
+    }
+    const username = cleanLine(raw?.username, 80) ?? cleanLine(known?.username, 80);
+    const userId = [raw?.userId, known?.userId].find((v) => typeof v === "string" && /^user-[A-Za-z0-9_-]{6,64}$/.test(v)) ?? null;
+    const workspaceId = [raw?.workspaceId, known?.workspaceId].find((v) => typeof v === "string" && UUID_RE.test(v)) ?? null;
+    const structure = cleanLine(raw?.structure, 40) ?? cleanLine(known?.structure, 40);
+    const workspaceName = cleanLine(raw?.workspaceName, 120) ?? cleanLine(known?.workspaceName, 120);
+    const base = email ?? (username ? `@${username}` : null) ?? userId ?? workspaceId;
+    const id = base && structure && structure !== "personal" && workspaceName
+      ? `${base} (${workspaceName})`
+      : base ?? workspaceName;
+    if (!id) return null;
+    return {
+      id,
+      ...(email && { email }),
+      ...(username && { username }),
+      ...(name && { name }),
+      ...(userId && { userId }),
+      ...(workspaceId && { workspaceId }),
+      ...(structure && { structure }),
+      ...(workspaceName && { workspaceName }),
+    };
+  }
+
+  function dotsRoomInfo(value, roomUuid, existing = null) {
+    const body = value?.room && typeof value.room === "object" ? value.room : value;
+    const rawId = typeof body?.id === "string" ? body.id.replaceAll("-", "").toLowerCase() : "";
+    if (!body || rawId !== roomUuid.replaceAll("-", "").toLowerCase()) return null;
+    if (body.type && body.type !== "DM") return null;
+    const rawMembers = Array.isArray(body.members) ? body.members : null;
+    const memberIds = rawMembers
+      ? rawMembers.map((m) => (typeof m === "string" ? m : m?.account_user_id)).filter((m) => typeof m === "string" && m)
+      : existing?.members;
+    const creator = typeof body.creator_account_user_id === "string" && body.creator_account_user_id
+      ? body.creator_account_user_id
+      : existing?.creator_account_user_id;
+    if (!Array.isArray(memberIds) || memberIds.length !== 2 || memberIds[0] === memberIds[1] || !creator || !memberIds.includes(creator)) {
+      return null;
+    }
+    const dotMember = rawMembers?.find((m) => typeof m === "object" && m && m.account_user_id && m.account_user_id !== creator);
+    const assistant = cleanLine(body.assistant_name, 120);
+    const memberName = cleanLine(dotMember?.name, 120);
+    const aeonId = [body.aeon_id, dotMember?.aeon_id, existing?.aeon_id].find((v) => typeof v === "string" && SAFE_ENTITY_ID.test(v)) ?? null;
+    const assistantName = memberName
+      ?? (assistant && assistant !== "ChatGPT" ? assistant : null)
+      ?? cleanLine(existing?.assistant_name, 120)
+      ?? assistant
+      ?? "";
+    return {
+      members: memberIds,
+      creator_account_user_id: creator,
+      assistant_name: assistantName,
+      ...(aeonId && { aeon_id: aeonId }),
+    };
+  }
+
+  function dotsMessageEntry(item, room) {
+    const created = Date.parse(item?.created_at);
+    if (!Number.isFinite(created) || typeof item?.id !== "string" || !item.id || !room?.members?.includes(item.account_user_id)) return null;
+    const updated = Math.max(created, Date.parse(item.updated_at) || 0, Date.parse(item.deleted_at) || 0);
+    if (item.deleted_at) return { id: item.id, created, updated, deleted: true, message: null };
+    const rawAttachments = item.attachments ?? item.content?.attachments;
+    const attachments = Array.isArray(rawAttachments) ? rawAttachments.map((a) => ({
+      id: a?.id ?? a?.attachment_id, name: a?.name || a?.type || "File", mime_type: a?.mime_type,
+    })) : [];
+    const text = typeof item.text === "string" ? item.text : typeof item.content?.text === "string" ? item.content.text : null;
+    const meta = {
+      ...(attachments.length && { attachments }),
+      ...(typeof item.reply_to?.message_id === "string" && { reply_to_id: item.reply_to.message_id }),
+      ...(typeof item.message_metadata?.activity_topic_id === "string" && { activity_topic_id: item.message_metadata.activity_topic_id }),
+      ...(item.is_task_update === true && { is_task_update: true }),
+      ...(item.reactions && typeof item.reactions === "object" && Object.keys(item.reactions).length > 0 && { reactions: item.reactions }),
+    };
+    return {
+      id: item.id,
+      created,
+      updated,
+      deleted: false,
+      message: {
+        id: item.id,
+        create_time: created / 1000,
+        status: "finished_successfully",
+        author: { role: item.account_user_id === room.creator_account_user_id ? "user" : "assistant" },
+        content: { content_type: "text", parts: text !== null ? [text] : [] },
+        ...(Object.keys(meta).length && { metadata: meta }),
+      },
+    };
+  }
+
+  function resolveDotsUrl(page, room, fallbackUrl) {
+    if (typeof page === "string" && /^\/dots\/[A-Za-z0-9_~-]+/.test(page)) return `https://chatgpt.com${page}`;
+    if (typeof room?.aeon_id === "string" && SAFE_ENTITY_ID.test(room.aeon_id)) return `https://chatgpt.com/dots/${room.aeon_id}`;
+    if (typeof fallbackUrl === "string" && fallbackUrl.startsWith("https://chatgpt.com/dots")) return fallbackUrl;
+    if (typeof page === "string" && page.startsWith("/dots")) return `https://chatgpt.com${page}`;
+    return "https://chatgpt.com/dots";
+  }
+
+  function dotsSnapshot(value, room, id, page, accountId = null) {
+    if (!room || !Array.isArray(value?.items) || ![value.prev_cursor, value.next_cursor].every((cursor) => cursor === null || typeof cursor === "string")) return null;
+    const messages = [];
+    let updateTime = 0;
+    const ids = new Set();
+    for (const rawItem of value.items) {
+      const entry = dotsMessageEntry(rawItem, room);
+      if (!entry || ids.has(entry.id)) return null;
+      ids.add(entry.id);
+      updateTime = Math.max(updateTime, entry.updated);
+      if (!entry.deleted && entry.message) messages.push(entry.message);
+    }
+    if (!messages.length) return null;
+    messages.sort((a, b) => a.create_time - b.create_time);
+    return {
+      conversation_id: id,
+      title: room.assistant_name?.trim() ? `Dots — ${room.assistant_name.trim()}` : "Dots",
+      dots_url: resolveDotsUrl(page, room, null),
+      ...(room.aeon_id && { dot_id: room.aeon_id }),
+      ...(accountId && { account_id: accountId }),
+      update_time: updateTime / 1000,
+      messages,
+      current_node: messages.at(-1).id,
+      page_info: {
+        has_previous_page: value.prev_cursor !== null,
+        has_next_page: value.next_cursor !== null,
+        start_cursor: value.prev_cursor,
+        end_cursor: value.next_cursor,
+      },
+    };
+  }
+
+  function applyDotsMessage(currentSnapshot, rawEvent, room, id, page, accountId = null) {
+    const candidate = rawEvent?.payload?.message ?? rawEvent?.message ?? rawEvent;
+    const entry = dotsMessageEntry(candidate, room);
+    if (!entry) return null;
+    const prior = Array.isArray(currentSnapshot?.messages) ? currentSnapshot.messages : [];
+    const byId = new Map(prior.filter((m) => typeof m?.id === "string").map((m) => [m.id, m]));
+    if (entry.deleted) byId.delete(entry.id);
+    else if (entry.message) byId.set(entry.id, entry.message);
+    const messages = [...byId.values()].sort((a, b) => a.create_time - b.create_time);
+    if (!messages.length) return null;
+    const completeBase = Boolean(currentSnapshot && currentSnapshot.page_info?.has_previous_page === false && currentSnapshot.page_info?.has_next_page === false);
+    const updateSeconds = Math.max(Number(currentSnapshot?.update_time) || 0, entry.updated / 1000);
+    return {
+      conversation_id: id,
+      title: room.assistant_name?.trim() ? `Dots — ${room.assistant_name.trim()}` : (currentSnapshot?.title || "Dots"),
+      dots_url: resolveDotsUrl(page, room, currentSnapshot?.dots_url),
+      ...((room.aeon_id || currentSnapshot?.dot_id) && { dot_id: room.aeon_id || currentSnapshot.dot_id }),
+      ...((accountId || currentSnapshot?.account_id) && { account_id: accountId || currentSnapshot.account_id }),
+      update_time: updateSeconds,
+      messages,
+      current_node: messages.at(-1).id,
+      page_info: completeBase
+        ? { has_previous_page: false, has_next_page: false, start_cursor: null, end_cursor: null }
+        : {
+            has_previous_page: currentSnapshot?.page_info?.has_previous_page ?? true,
+            has_next_page: currentSnapshot?.page_info?.has_next_page ?? false,
+            start_cursor: currentSnapshot?.page_info?.start_cursor ?? messages[0].id,
+            end_cursor: currentSnapshot?.page_info?.end_cursor ?? null,
+          },
+    };
+  }
+
+  function applyDuetMessage(currentSnapshot, rawMessage, channelId) {
+    if (!rawMessage || typeof rawMessage.id !== "string" || !/^cmsg_[A-Za-z0-9]{12,96}$/.test(rawMessage.id)) return null;
+    if (rawMessage.channel_id && rawMessage.channel_id !== channelId) return null;
+    if (parseMs(rawMessage.created_at) === null) return null;
+    const prior = Array.isArray(currentSnapshot?.data) ? currentSnapshot.data : [];
+    const byId = new Map(prior.filter((m) => typeof m?.id === "string").map((m) => [m.id, m]));
+    byId.set(rawMessage.id, rawMessage);
+    const data = [...byId.values()].sort((a, b) => (parseMs(b.created_at) || 0) - (parseMs(a.created_at) || 0));
+    const completeBase = Boolean(currentSnapshot && !currentSnapshot.next_cursor && !currentSnapshot.has_more);
+    return {
+      ...(currentSnapshot && typeof currentSnapshot === "object" ? currentSnapshot : {}),
+      channel_id: channelId,
+      data,
+      ...(completeBase ? { has_more: false, next_cursor: null } : { has_more: true }),
+    };
+  }
+
+  function entitySnapshot(kind, value, expectedId, query = {}) {
+    if (!value || typeof value !== "object" || typeof expectedId !== "string" || !SAFE_ENTITY_ID.test(expectedId)) return null;
+    const messages = Object.create(null);
+    const hasCursorQuery = Boolean(query?.cursor || query?.before || query?.after);
+
+    if (kind === "dot-profile") {
+      if (value.id !== expectedId) return null;
+      messages[expectedId] = { content: value };
+      return { id: expectedId, coverage: "branch", messages, updateTime: maxTimestamp([value.updated_at, value.last_check_in_at, value.created_at], true) };
+    }
+    if (kind === "dot-activity-header") {
+      if (Array.isArray(value)) return null;
+      messages[expectedId] = { content: value };
+      return { id: expectedId, coverage: "branch", messages, updateTime: maxTimestamp([value.updated_at, value.last_activity_at], true) };
+    }
+    if (kind === "dot-threads") {
+      if (!Array.isArray(value.items)) return null;
+      const stamps = [];
+      for (const item of value.items) {
+        const key = item?.id ?? item?.thread_id;
+        if (typeof key !== "string" || !key) return null;
+        messages[key] = { content: item };
+        stamps.push(item.updated_at, item.created_at);
+      }
+      const coverage = !value.cursor && !value.next_cursor && !hasCursorQuery ? "branch" : "partial";
+      return { id: expectedId, coverage, messages, updateTime: maxTimestamp(stamps, true) };
+    }
+    if (kind === "dot-topic") {
+      if (value.id !== expectedId) return null;
+      const clean = { ...value };
+      const summary = Boolean(clean._listSummary);
+      delete clean._listSummary;
+      messages[expectedId] = { content: clean };
+      const coverage = summary || value.status === "in_progress" || value.is_shimmering === true ? "partial" : "branch";
+      return { id: expectedId, coverage, messages, updateTime: maxTimestamp([value.last_activity_at, value.last_meaningful_update_time, value.updated_at, value.created_at], true) };
+    }
+    if (kind === "dot-topic-items") {
+      const rows = value.data ?? value.items;
+      if (!Array.isArray(rows)) return null;
+      const stamps = [value.topic?.last_activity_at, value.topic?.updated_at, value.start?.created_at];
+      for (const row of rows) {
+        if (typeof row?.id !== "string" || !row.id) return null;
+        messages[row.id] = { content: row };
+        stamps.push(row.completed_at, row.updated_at, row.created_at);
+      }
+      const coverage = !value.next_cursor && !hasCursorQuery && value.topic?.status !== "in_progress" &&
+        value.topic?.is_shimmering !== true && value.refreshFailed !== true ? "branch" : "partial";
+      return { id: expectedId, coverage, messages, updateTime: maxTimestamp(stamps, true) };
+    }
+    if (kind === "dot-topic-messages") {
+      const rows = value.items ?? value.data ?? value.messages;
+      if (!Array.isArray(rows)) return null;
+      const stamps = [];
+      for (const row of rows) {
+        if (typeof row?.id !== "string" || !row.id) return null;
+        messages[row.id] = { content: row };
+        stamps.push(row.at, row.updated_at, row.created_at);
+      }
+      const coverage = !value.before && !value.next_cursor && !value.prev_cursor && !hasCursorQuery ? "branch" : "partial";
+      return { id: expectedId, coverage, messages, updateTime: maxTimestamp(stamps, true) };
+    }
+    if (kind === "dot-room-live") {
+      if (typeof value.room_id !== "string") return null;
+      messages[expectedId] = { content: value };
+      const active = Array.isArray(value.threads) && value.threads.some((t) => t?.turn_status === "in_progress" || t?.is_active === true);
+      const coverage = value.type === "calpico-room-live-error" || active ? "partial" : "branch";
+      return { id: expectedId, coverage, messages, updateTime: typeof value.revision === "number" && Number.isFinite(value.revision) ? value.revision : null };
+    }
+    if (kind === "chatgpt-task") {
+      const task = value.automation && typeof value.automation === "object" ? value.automation : value;
+      if (task?.id !== expectedId) return null;
+      messages[expectedId] = { content: task };
+      const full = Object.hasOwn(task, "prompt") || Object.hasOwn(task, "schedule_components") || typeof task.schedule === "string";
+      return { id: expectedId, coverage: full ? "branch" : "partial", messages, updateTime: maxTimestamp([task.updated_at, task.last_edited_at, task.last_run_time, value.as_of], true) };
+    }
+    if (kind === "duet-channel") {
+      if (!Array.isArray(value.data)) return null;
+      const stamps = [];
+      let working = false;
+      for (const row of value.data) {
+        if (typeof row?.id !== "string" || !row.id) return null;
+        messages[row.id] = { content: row.body, attachments: row.attachments, edited_at: row.edited_at, reply_count: row.reply_count };
+        stamps.push(row.created_at, row.edited_at, row.last_reply_at);
+        if (row.thread_any_session_working === true || row.thread_status === "working") working = true;
+      }
+      const coverage = !value.next_cursor && !value.has_more && query?.bound_only !== "true" && !hasCursorQuery && !working ? "branch" : "partial";
+      return { id: expectedId, coverage, messages, updateTime: maxTimestamp(stamps, false) };
+    }
+    if (kind === "duet-channel-meta") {
+      const summary = Boolean(value._listSummary);
+      const rawCh = value.channel && typeof value.channel === "object" ? value.channel : value;
+      if (typeof rawCh?.id !== "string" || `${rawCh.id}-meta` !== expectedId) return null;
+      const ch = { ...rawCh };
+      delete ch._listSummary;
+      messages[expectedId] = { content: ch };
+      return {
+        id: expectedId,
+        coverage: summary ? "partial" : "branch",
+        messages,
+        updateTime: maxTimestamp([ch.updated_at, ch.last_activity_at, ch.last_message_at, ch.read_state?.acked_at, ch.created_at], false),
+      };
+    }
+    if (kind === "duet-channel-artifacts") {
+      if (!Array.isArray(value.data)) return null;
+      const stamps = [];
+      for (const [idx, item] of value.data.entries()) {
+        const key = item?.slug ?? item?.artifact_id ?? item?.url ?? String(idx);
+        messages[key] = { content: item };
+        stamps.push(item?.updated_at, item?.created_at);
+      }
+      return { id: expectedId, coverage: value.truncated || value.has_more ? "partial" : "branch", messages, updateTime: maxTimestamp(stamps, false) };
+    }
+    if (kind === "duet-thread") {
+      if (!Array.isArray(value.data) || !value.data.length) return null;
+      const stamps = [];
+      let working = false;
+      for (const row of value.data) {
+        if (typeof row?.id !== "string" || !row.id) return null;
+        messages[row.id] = { content: row.body, attachments: row.attachments, edited_at: row.edited_at };
+        stamps.push(row.created_at, row.edited_at, row.last_reply_at);
+        if (row.thread_any_session_working === true || row.thread_status === "working" ||
+            (Array.isArray(row.bound_sessions) && row.bound_sessions.some((s) => s?.status === "running" || s?.working === true))) {
+          working = true;
+        }
+      }
+      const coverage = !value.next_cursor && !value.has_more && !hasCursorQuery && !working ? "branch" : "partial";
+      return { id: expectedId, coverage, messages, updateTime: maxTimestamp(stamps, false) };
+    }
+    if (kind === "duet-task") {
+      if (value.id !== expectedId) return null;
+      messages[expectedId] = { content: value.data ?? value, card: value.card };
+      const working = value.data?.threadState?.status === "working" || value.data?.stepsSaved === false;
+      return { id: expectedId, coverage: working ? "partial" : "branch", messages, updateTime: maxTimestamp([value.updated_at, value.data?.updatedAt, value.data?.syncedAt, value.card?.worded_at, value.data?.createdAt], false) };
+    }
+    if (kind === "duet-tasks-board") {
+      if (!Array.isArray(value.tasks)) return null;
+      const stamps = [];
+      let working = false;
+      for (const task of value.tasks) {
+        if (typeof task?.id !== "string" || !task.id) return null;
+        messages[task.id] = { content: task.data ?? task, card: task.card };
+        stamps.push(task.updated_at, task.data?.updatedAt, task.data?.createdAt);
+        if (task.data?.threadState?.status === "working" || task.data?.stepsSaved === false) working = true;
+      }
+      const limit = Number(query?.limit);
+      const limitHit = Number.isFinite(limit) && limit > 0 && value.tasks.length >= limit;
+      const coverage = value.has_more || Number(value.decisions_held_back) > 0 || limitHit || working ? "partial" : "branch";
+      return { id: expectedId, coverage, messages, updateTime: maxTimestamp(stamps, false) };
+    }
+    if (kind === "duet-session") {
+      const clean = { ...value };
+      const summary = Boolean(clean._listSummary);
+      delete clean._listSummary;
+      const shape = clean.response_shape && typeof clean.response_shape === "object" ? clean.response_shape : clean;
+      if (!shape || typeof shape !== "object") return null;
+      if (typeof shape.id === "string" && shape.id !== expectedId) return null;
+      messages[expectedId] = { content: shape };
+      const running = shape.status === "running" || shape.foreground_active === true || shape.working === true;
+      return { id: expectedId, coverage: summary || running ? "partial" : "branch", messages, updateTime: maxTimestamp([shape.last_event_at, shape.updated_at, shape.external_metadata?.aibo_last_send_client?.at, shape.created_at], false) };
+    }
+    if (kind === "duet-session-events") {
+      const rows = value.data ?? value.events;
+      if (!Array.isArray(rows)) return null;
+      const stamps = [];
+      for (const [idx, row] of rows.entries()) {
+        const key = row?.id ?? row?.uuid ?? String(idx);
+        messages[key] = { content: row };
+        stamps.push(row?.created_at, row?.timestamp, row?.at);
+      }
+      const coverage = !value.has_more && !value.next_cursor && !hasCursorQuery ? "branch" : "partial";
+      return { id: expectedId, coverage, messages, updateTime: maxTimestamp(stamps, false) };
+    }
+    if (kind === "duet-trigger") {
+      if (value.id !== expectedId) return null;
+      messages[expectedId] = { content: value };
+      const running = value.last_run?.status === "running" || value.last_run?.state === "running";
+      return { id: expectedId, coverage: running ? "partial" : "branch", messages, updateTime: maxTimestamp([value.updated_at, value.last_run?.finished_at, value.last_run?.started_at, value.last_fired_at, value.created_at], false) };
+    }
+    if (kind === "duet-request-cards") {
+      if (!Array.isArray(value.entries)) return null;
+      for (const [idx, entry] of value.entries.entries()) {
+        messages[entry?.id ?? String(idx)] = { content: entry };
+      }
+      return { id: expectedId, coverage: "partial", messages, updateTime: maxTimestamp([value.nothing_waits_as_of_ms, value.paused?.as_of_ms], false) };
+    }
+    return null;
+  }
+
+  function entityPromotion(previous, next) {
+    if (!previous) return next.coverage === "partial" ? "promote-provisional" : "promote";
+    if (next.coverage === "partial" && previous.coverage !== "partial") return "partial";
+    if (next.startedAt <= previous.finishedAt) return "overlapping-or-delayed";
+    if (next.updateTime !== null && previous.updateTime !== null && next.updateTime < previous.updateTime) return "older-server-time";
+    if (Number.isFinite(previous.updateTime) && Number.isFinite(next.updateTime) && next.updateTime > previous.updateTime) {
+      if (next.coverage !== "partial") return "promote";
+      for (const id of Object.keys(previous.messages)) {
+        if (!Object.hasOwn(next.messages, id)) return "missing-messages";
+      }
+      return "promote-provisional";
+    }
+    if (previous.coverage === "partial" && next.coverage !== "partial") {
+      for (const id of Object.keys(previous.messages)) {
+        if (!Object.hasOwn(next.messages, id)) return "missing-messages";
+      }
+      return "promote";
+    }
+    for (const [id, message] of Object.entries(previous.messages)) {
+      if (!Object.hasOwn(next.messages, id)) return "missing-messages";
+      if (chatgptJSON(message.content) !== chatgptJSON(next.messages[id].content)) return "changed-message-content";
+    }
+    return next.coverage === "partial" ? "promote-provisional" : "promote";
+  }
+
   globalThis.AnandPaletteCore = {
+    applyDotsMessage,
+    applyDuetMessage,
     chatgptJSON,
     chatgptPromotion,
     chatgptSnapshot,
     claudeSnapshot,
+    dotsRoomInfo,
+    dotsSnapshot,
+    entityPromotion,
+    entitySnapshot,
+    recognizableAccount,
     bookmarkletCode,
     commandModeItems,
     findBookmarklets,

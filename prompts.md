@@ -1,5 +1,67 @@
 # Prompts
 
+## Track Gemini, #TODO
+
+Add Gemini backup similar to ChatGPT and Claude. Reuse what's possible.
+Use my Edge on CDP localhost:9222 (devtools skill, background browsing) and use https://gemini.google.com/app as well as https://gemini.google.com/u/1/app.
+Save conversation lists, opened conversations, and streamed replies where available. Avoid extra requests.
+Make sure the account is captured recognizably - I use multiple accounts. Use a recognizable account ID.
+
+Add tests. Verify all features live. - including partial/delayed responses, errors, etc.
+
+## Save Dot and Duet APIs, 19 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+agy --dangerously-skip-permissions --model gemini-4-carbon --effort medium
+-->
+
+Extend the existing passive backup to Duet and Dot conversations and tasks.
+Dot room history already works. Preserve its current file format and chatcli compatibility; fill the gaps rather than add a second recorder.
+
+Use my Edge on CDP localhost:9222 (devtools skill, background browsing) for Duet and Dot chats and task views.
+Find what pages already receive: actual routes, message types, ...
+Capture conversation history, live updates, task lists/details, run status/results, ... whatever the UI loads.
+Save partial observations as partial. Don't lose information that might be useful later.
+
+Capture the account when saving the raw files - in case the user has multiple ChatGPT / Claude accounts. Use a recognizable account ID.
+
+Reuse the existing local queue, folder reconnect, and retry behavior.
+
+Add tests. Verify all features live. - including partial/delayed responses, errors, etc.
+
+---
+
+"Write the GA6 ad-preference word question" is a task in Claude Duet. Does `claudecli backup` retrieve this? And other tasks?
+Similarly, check if Dot tasks were all retrieved.
+
+---
+
+Extend ~/code/scripts/... to also render Duet channels/tasks and Dot tasks to Markdown
+
+---
+
+A few revisions.
+
+- Name the task filenames `Duet $TASK` rather than "Duet Task - $TASK". Similarly, `Dot $TASK` instead of "Dot Task $TASK" and `Task $TASK` instead of "ChatGPT Task $TASK".
+- The Duet tasks are slightly incomplete compared with the UI. For example:
+  - https://claude.ai/duet?pane=tasks&task=mv4feeaad4bb977d37e10ac4e81b86b807&in=chan_01N2HFB1ZmLaZvySAMV2K65Q is missing the output "Here is the revised Claude Code prompt..."
+  - https://claude.ai/duet?pane=tasks&task=u79f0ef47c724f4b00d5b4015a9a2ce46&in=chan_015EUn4rUKvwwBmwSoExcXyo is missing the output "The GA6 Save fix ..."
+  - There may be other gaps too.
+- The Dot tasks are mostly incompletely captured. For example: https://chatgpt.com/dots/5dce1817d22113d6b200e611f8a9e6df44ed37d7624707c4d4087b581b16d198~6b10e60b9cf08191af8996ba9061343d#topic=70a6df9d4a26d13b31f3ed76265764e23e7daeb4dfec33af31aa584b1bda3b35~TaskTopic_fe69b0e032e4819d8da5c22e4b195d24
+  - does not open the specific task in the browser - but maybe this isn't possible... could you check if there's a way to open a specific task?
+  - does not contain the summary information, e.g. `- Dec 17, 11:53 AM: **Sent the script to Hritik from personal Gmail**. Asked him to get the Discourse API key from JK.`
+  - does not contain the full information - specifically:
+    - prompt: 'Share ~/code/exam/dumps/update_discourse.py with ...'
+    - response: "Got it..."
+    - prompt: "Tel him to ask ..."
+    - response: "Ready to send..."
+    - response: "GMail Sent `update_discourse.py`..."
+
+Same with many other tasks. Review these, revise and fix.
+
+<!-- agy --conversation=2709aca3-f70f-449d-be66-dcfe3cb513ad -->
+
 ## Claude New Look, 09 Dec 2026
 
 <!--

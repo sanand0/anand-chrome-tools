@@ -293,6 +293,8 @@ function renderBackupStatus(backup, values, states) {
   const observedAt = values[`${site}LastObservedAt`];
   const savedAt = values[`${site}LastSavedAt`];
   const error = values[`${site}BackupError`];
+  const conversations = states.filter((state) => !state.kind || state.kind === "conversation").length;
+  const tasks = states.filter((state) => state.kind === "task").length;
   const integrityErrors = states.filter((state) => state.integrityError).length;
   const provisional = states.filter((state) => state.provisional).length;
   const nativeAt = states.reduce((max, state) => Math.max(max, state.lastAcceptedAt || 0), 0);
@@ -300,7 +302,10 @@ function renderBackupStatus(backup, values, states) {
 
   lastSaved.hidden = !savedAt;
   lastSaved.textContent = savedAt ? `Last saved ${formatTime(savedAt)}` : "";
-  const lines = [`${number.format(states.length)} observed conversation${states.length === 1 ? "" : "s"}.`];
+  const countSummary = tasks
+    ? `${number.format(conversations)} observed conversation${conversations === 1 ? "" : "s"}, ${number.format(tasks)} task${tasks === 1 ? "" : "s"}.`
+    : `${number.format(conversations)} observed conversation${conversations === 1 ? "" : "s"}.`;
+  const lines = [countSummary];
   if (observedAt) lines.push(`Last observed ${formatTime(observedAt)}.`);
   if (nativeAt) lines.push(`Latest accepted snapshot ${formatTime(nativeAt)}.`);
   if (provisional) lines.push(`${number.format(provisional)} with provisional data.`);

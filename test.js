@@ -713,7 +713,15 @@ test("Dots captures room history as a chatcli branch when room identity arrives 
   assert.equal(JSON.parse(raw.files.get(`${w.id}.backup.json`)).coverage, "branch");
   const versions = [...raw.dirs.get("versions").dirs.get(w.id).files.values()].map(JSON.parse);
   assert.ok(versions.some((version) => version.page_info.has_previous_page && version.page_info.start_cursor === "more"));
-  for (const [route, page] of [[path, "/"], [`${path}/live`, dotsPage], [`${path}/aeon/prepare`, dotsPage]]) {
+  const floating = await capture(path, detail, "/");
+  assert.ok((await floating.done()).some((r) => r.kind === "chunk"));
+  for (const [route, page] of [
+    [path, "/share/12345678-1234-1234-1234-123456789abc"],
+    [`${path}/live`, dotsPage],
+    [`${path}/aeon/prepare`, dotsPage],
+    ["/backend-api/tbo/dot_123456/environment/status", dotsPage],
+    ["/backend-api/tbo/dot_123456/passwords", dotsPage],
+  ]) {
     const h = await capture(route, {}, page);
     assert.equal(h.records.length, 0);
   }
@@ -1402,4 +1410,526 @@ test("Meet caption diagnostics allow caption controls and measurements only", as
   assert.equal(captionDiagnostic({ kind: "boundary", boundary: 2, source: "pause", reason: "baseline" }), null);
   assert.equal(captionDiagnostic({ kind: "boundary", boundary: 2, source: "resume", reason: "raw content" }), null);
   assert.equal(captionDiagnostic({ kind: "network", url: "local-fixture" }), null);
+});
+
+test("ChatGPT and Claude capture recognizable account IDs across personal and workspace accounts without persisting secrets", async () => {
+  const w = await workerHarness();
+  w.values.chatgptBackupEnabled = true;
+  w.values.claudeBackupEnabled = true;
+
+  const personalWs = "9103f648-8583-4ae2-9148-7208d096b692";
+  const teamWs = "bbbbbbbb-8583-4ae2-9148-7208d096b692";
+  const routes = {
+    "/backend-api/me": {
+      id: "user-9z5qNWPgXt0Yg2OU2qdScSt7",
+      email: "root.node@gmail.com",
+      name: "Anand S",
+      phone_number: "+15550001111",
+      access_token: "SECRET-TOKEN",
+    },
+    "/backend-api/wham/accounts/check": {
+      accounts: [
+        { id: personalWs, account_user_id: `user-9z5qNWPgXt0Yg2OU2qdScSt7__${personalWs}`, structure: "personal", name: null },
+        { id: teamWs, account_user_id: `user-9z5qNWPgXt0Yg2OU2qdScSt7__${teamWs}`, structure: "workspace", name: "Straive" },
+      ],
+      default_account_id: personalWs,
+    },
+    [`/backend-api/conversations/${w.id}`]: w.branch,
+  };
+  const hook = await captureHarness((input) => {
+    const u = new URL(typeof input === "string" ? input : input.url, "https://chatgpt.com");
+    return Promise.resolve(Response.json(routes[u.pathname] || {}));
+  }, `https://chatgpt.com/c/${w.id}`, { Headers });
+
+  const relayNew = async (instance, site = "chatgpt") => {
+    const startIdx = instance._relayed ?? 0;
+    for (let n = 0; n < 100 && instance.records.slice(startIdx).filter((r) => r.kind === "end").length === 0; n++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const batch = instance.records.slice(startIdx);
+    instance._relayed = instance.records.length;
+    for (const r of batch) await w.api.receiveChatgptCapture(r, { tab: { id: 1 } }, site);
+    await w.api.serialBackup(() => w.api.flushChatgptCaptures(false, site));
+    return batch;
+  };
+
+  await hook.context.fetch("/backend-api/me");
+  const meRecords = await relayNew(hook);
+  assert.doesNotMatch(JSON.stringify(meRecords), /\+15550001111|SECRET-TOKEN/);
+
+  await hook.context.fetch("/backend-api/wham/accounts/check");
+  await relayNew(hook);
+
+  // Personal workspace request -> recognizable email ID
+  await hook.context.fetch(`/backend-api/conversations/${w.id}`, {
+    headers: new Headers({ "ChatGPT-Account-Id": personalWs }),
+  });
+  await relayNew(hook);
+
+  const chatgptRaw = w.root.dirs.get("chatgpt-raw");
+  const metaPersonal = JSON.parse(chatgptRaw.files.get(`${w.id}.backup.json`));
+  assert.equal(metaPersonal.accountId, "root.node@gmail.com");
+  assert.equal(metaPersonal.account.userId, "user-9z5qNWPgXt0Yg2OU2qdScSt7");
+
+  // Team workspace request on another conversation -> email (Workspace)
+  const teamConvId = "87654321-1234-1234-1234-123456789abc";
+  routes[`/backend-api/conversations/${teamConvId}`] = { ...w.branch, conversation_id: teamConvId };
+  await hook.context.fetch(`/backend-api/conversations/${teamConvId}`, {
+    headers: { "chatgpt-account-id": teamWs },
+  });
+  await relayNew(hook);
+
+  const metaTeam = JSON.parse(chatgptRaw.files.get(`${teamConvId}.backup.json`));
+  assert.equal(metaTeam.accountId, "root.node@gmail.com (Straive)");
+  const accountsFile = JSON.parse(chatgptRaw.files.get("accounts.json"));
+  assert.ok(accountsFile.accounts["root.node@gmail.com"]);
+  assert.ok(accountsFile.accounts["root.node@gmail.com (Straive)"]);
+
+  // Claude bootstrap + preload seeding
+  const org = "ed20bd8b-2f6d-45b1-8f86-4e90225ae6d5";
+  const claudeHook = await captureHarness(
+    () => Promise.resolve(Response.json({
+      account: {
+        uuid: "c31d198b-5716-43d5-a43c-6a67a242fa66",
+        tagged_id: "user_01R6RRiFu16SBQrpf6598zJq",
+        email_address: "sanand@s-anand.net",
+        full_name: "Anand S",
+        memberships: [{ organization: { uuid: org, name: "Anand Org" } }],
+      },
+      session_token: "CLAUDE-SECRET",
+    })),
+    "https://claude.ai/duet?pane=tasks",
+    { document: { cookie: `lastActiveOrg=${org}; sessionKey=DO-NOT-READ`, readyState: "complete" } },
+  );
+  await claudeHook.context.fetch(`/edge-api/bootstrap/${org}/app_start`);
+  const claudeRecords = await relayNew(claudeHook, "claude");
+  assert.doesNotMatch(JSON.stringify(claudeRecords), /CLAUDE-SECRET|DO-NOT-READ/);
+  const claudeAccounts = JSON.parse(w.root.dirs.get("claude-raw").files.get("accounts.json"));
+  assert.equal(claudeAccounts.accounts["sanand@s-anand.net"].organizationId, org);
+  assert.equal(claudeAccounts.accounts["sanand@s-anand.net"].accountUuid, "c31d198b-5716-43d5-a43c-6a67a242fa66");
+});
+
+test("Dots resolves member name over generic ChatGPT assistant_name and applies live WebSocket and POST messages", async () => {
+  const w = await workerHarness();
+  w.values.chatgptBackupEnabled = true;
+  const dotId = `${"5".repeat(64)}~${"6".repeat(32)}`;
+  const dotsPage = `/dots/${dotId}`;
+  const roomUuid = "6b10e60a-9be0-83ec-a114-ab520ceebfd9";
+  const roomHex = roomUuid.replaceAll("-", "");
+  const path = `/backend-api/messaging/rooms/${roomHex}`;
+
+  class FakeWebSocket extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+      FakeWebSocket.instances.push(this);
+    }
+  }
+  FakeWebSocket.instances = [];
+
+  const responses = new Map([
+    ["/backend-api/me", { id: "user-owner12345", email: "root.node@gmail.com", name: "Anand S" }],
+    [path, {
+      id: roomHex,
+      type: "DM",
+      creator_account_user_id: "user-owner12345",
+      assistant_name: "ChatGPT",
+      magic_link_token: "NEVER-SAVE",
+      members: [
+        { account_user_id: "user-owner12345", role: "member", name: "Anand S" },
+        { account_user_id: "tbo-maya", role: "dot", name: "Maya", aeon_id: dotId },
+      ],
+    }],
+    [`${path}/messages`, {
+      prev_cursor: null,
+      next_cursor: null,
+      items: [
+        { id: "m1", account_user_id: "user-owner12345", role: "user", created_at: "2026-12-18T01:00:00Z", content: { text: "Morning Maya", attachments: [] } },
+        { id: "m2", account_user_id: "tbo-maya", role: "assistant", created_at: "2026-12-18T01:01:00Z", content: { text: "Ready!", attachments: [] } },
+      ],
+    }],
+  ]);
+
+  const hook = await captureHarness((input, init) => {
+    const u = new URL(typeof input === "string" ? input : input.url, "https://chatgpt.com");
+    if (init?.method === "POST" && u.pathname === `${path}/messages`) {
+      return Promise.resolve(Response.json({
+        message: { id: "m3", account_user_id: "user-owner12345", role: "user", created_at: "2026-12-18T01:02:00Z", content: { text: "Check tasks", attachments: [] } },
+      }));
+    }
+    return Promise.resolve(Response.json(responses.get(u.pathname) || {}));
+  }, `https://chatgpt.com${dotsPage}`, { WebSocket: FakeWebSocket });
+
+  let cursor = 0;
+  const flushHook = async () => {
+    await new Promise((r) => setTimeout(r, 15));
+    const batch = hook.records.slice(cursor);
+    cursor = hook.records.length;
+    for (const r of batch) await w.api.receiveChatgptCapture(r, { tab: { id: 1 } }, "chatgpt");
+    await w.api.serialBackup(() => w.api.flushChatgptCaptures(false, "chatgpt"));
+  };
+
+  await hook.context.fetch("/backend-api/me");
+  await hook.context.fetch(path);
+  await hook.context.fetch(`${path}/messages?limit=30`);
+  await flushHook();
+
+  const raw = w.root.dirs.get("chatgpt-raw");
+  const initial = JSON.parse(raw.files.get(`${roomUuid}.json`));
+  assert.equal(initial.title, "Dots — Maya");
+  assert.equal(initial.dot_id, dotId);
+  assert.equal(initial.account_id, "root.node@gmail.com");
+  assert.equal(JSON.parse(raw.files.get(`${roomUuid}.backup.json`)).coverage, "branch");
+  assert.equal(JSON.parse(raw.files.get(`${roomUuid}.backup.json`)).accountId, "root.node@gmail.com");
+
+  // Outgoing POST message updates the room branch without reloading
+  await hook.context.fetch(`${path}/messages`, { method: "POST", body: JSON.stringify({ text: "Check tasks" }) });
+  await flushHook();
+  assert.equal(JSON.parse(raw.files.get(`${roomUuid}.json`)).messages.length, 3);
+
+  // Incoming WebSocket message-add, message-update, and room-live events
+  const ws = new hook.context.WebSocket("wss://ws.chatgpt.com/ws/user/u1");
+  assert.ok(ws instanceof FakeWebSocket);
+  const emitWs = (frame) => {
+    const ev = new Event("message");
+    ev.data = JSON.stringify(frame);
+    ws.dispatchEvent(ev);
+  };
+  emitWs([{
+    type: "message",
+    topic_id: `calpico:room:${roomHex}`,
+    offset: 10,
+    payload: {
+      type: "calpico-room-live",
+      payload: {
+        type: "calpico-room-live-state",
+        room_id: roomHex,
+        revision: 1,
+        threads: [{ thread_id: "t1", turn_status: "in_progress", is_active: true }],
+      },
+    },
+  }]);
+  // Duplicate identical live frame is deduplicated
+  emitWs([{
+    type: "message",
+    topic_id: `calpico:room:${roomHex}`,
+    offset: 11,
+    payload: {
+      type: "calpico-room-live",
+      payload: {
+        type: "calpico-room-live-state",
+        room_id: roomHex,
+        revision: 1,
+        threads: [{ thread_id: "t1", turn_status: "in_progress", is_active: true }],
+      },
+    },
+  }]);
+  await flushHook();
+  const liveDir = raw.dirs.get("dots").dirs.get("rooms");
+  assert.equal(JSON.parse(liveDir.files.get(`${roomUuid}-live.backup.json`)).coverage, "partial");
+
+  // Assistant reply arrives via WebSocket
+  emitWs([{
+    type: "message",
+    topic_id: `calpico:room:${roomHex}`,
+    offset: 12,
+    payload: {
+      type: "calpico-message-add",
+      payload: {
+        room_id: roomHex,
+        message: {
+          id: "m4",
+          account_user_id: "tbo-maya",
+          role: "assistant",
+          created_at: "2026-12-18T01:03:00Z",
+          is_task_update: true,
+          message_metadata: { activity_topic_id: "topic_1" },
+          content: { text: "All 3 reports checked.", attachments: [], magic_link_url: "SECRET" },
+        },
+      },
+    },
+  }]);
+  emitWs([{
+    type: "message",
+    topic_id: `calpico:room:${roomHex}`,
+    offset: 13,
+    payload: {
+      type: "calpico-room-live",
+      payload: {
+        type: "calpico-room-live-state",
+        room_id: roomHex,
+        revision: 2,
+        threads: [{ thread_id: "t1", turn_status: "completed", is_active: false }],
+      },
+    },
+  }]);
+  await flushHook();
+
+  const updated = JSON.parse(raw.files.get(`${roomUuid}.json`));
+  assert.equal(updated.messages.length, 4);
+  assert.deepEqual(updated.messages.at(-1).content.parts, ["All 3 reports checked."]);
+  assert.equal(updated.messages.at(-1).metadata.activity_topic_id, "topic_1");
+  assert.equal(JSON.parse(raw.files.get(`${roomUuid}.backup.json`)).coverage, "branch");
+  assert.equal(JSON.parse(liveDir.files.get(`${roomUuid}-live.backup.json`)).coverage, "branch");
+
+  // Live WS message on a room with NO loaded base history creates a partial snapshot
+  const unseenUuid = "aaaaaaaa-1111-2222-3333-444444444444";
+  const unseenHex = unseenUuid.replaceAll("-", "");
+  emitWs([{
+    type: "message",
+    topic_id: `calpico:room:${unseenHex}`,
+    payload: {
+      type: "calpico-room-update",
+      payload: {
+        room: {
+          id: unseenHex,
+          type: "DM",
+          creator_account_user_id: "user-owner12345",
+          members: [{ account_user_id: "user-owner12345" }, { account_user_id: "tbo-2", name: "Nova" }],
+        },
+      },
+    },
+  }, {
+    type: "message",
+    topic_id: `calpico:room:${unseenHex}`,
+    payload: {
+      type: "calpico-message-add",
+      payload: {
+        room_id: unseenHex,
+        message: { id: "u1", account_user_id: "tbo-2", role: "assistant", created_at: "2026-12-18T02:00:00Z", content: { text: "Ping" } },
+      },
+    },
+  }]);
+  await flushHook();
+  assert.equal(JSON.parse(raw.files.get(`${unseenUuid}.json`)).title, "Dots — Nova");
+  assert.equal(JSON.parse(raw.files.get(`${unseenUuid}.backup.json`)).coverage, "partial");
+
+  hook.stop();
+  assert.equal(hook.context.WebSocket, FakeWebSocket);
+});
+
+test("Dot activity topics and scheduled automations preserve partial summaries without overwriting full definitions or deleting absent items", async () => {
+  const w = await workerHarness();
+  w.values.chatgptBackupEnabled = true;
+  const dotId = `${"5".repeat(64)}~${"6".repeat(32)}`;
+  const topicA = `${"5".repeat(64)}~TaskTopic_${"1".repeat(32)}`;
+  const topicB = `${"5".repeat(64)}~TaskTopic_${"2".repeat(32)}`;
+
+  const sendJson = async (route, body, method = "GET") => {
+    const h = await captureHarness(() => Promise.resolve(Response.json(body)), `https://chatgpt.com/dots/${dotId}`);
+    await h.context.fetch(route, { method, ...(method !== "GET" ? { body: JSON.stringify({}) } : {}) });
+    for (const r of await h.done()) await w.api.receiveChatgptCapture(r, { tab: { id: 1 } }, "chatgpt");
+    await w.api.serialBackup(() => w.api.flushChatgptCaptures(false, "chatgpt"));
+  };
+
+  // 1. Partial summary from /automations/query
+  await sendJson("/backend-api/automations/query", {
+    items: [
+      { id: "auto_1", title: "Daily Digest", is_enabled: true, updated_at: 100 },
+      { id: "auto_2", title: "Weekly Sync", is_enabled: false, updated_at: 100 },
+    ],
+  }, "POST");
+
+  const tasksDir = w.root.dirs.get("chatgpt-raw").dirs.get("tasks");
+  assert.equal(JSON.parse(tasksDir.files.get("auto_1.backup.json")).coverage, "partial");
+
+  // 2. Full definition from GET /automations promotes to branch
+  await sendJson("/backend-api/automations", {
+    items: [{ id: "auto_1", title: "Daily Digest", prompt: "Summarize unread mail", schedule: "0 8 * * *", is_enabled: true, updated_at: 110 }],
+  });
+  assert.equal(JSON.parse(tasksDir.files.get("auto_1.backup.json")).coverage, "branch");
+  assert.equal(JSON.parse(tasksDir.files.get("auto_1.json")).prompt, "Summarize unread mail");
+  // auto_2 was absent from the second response, yet remains in catalog.json and on disk!
+  const taskCatalog = JSON.parse(tasksDir.files.get("catalog.json"));
+  assert.ok(taskCatalog.auto_1 && taskCatalog.auto_2);
+
+  // 3. Subsequent partial /automations/query must NOT overwrite the full prompt definition
+  await sendJson("/backend-api/automations/query", {
+    items: [{ id: "auto_1", title: "Daily Digest", is_enabled: true, updated_at: 120 }],
+  }, "POST");
+  assert.equal(JSON.parse(tasksDir.files.get("auto_1.backup.json")).coverage, "branch");
+  assert.equal(JSON.parse(tasksDir.files.get("auto_1.json")).prompt, "Summarize unread mail");
+  assert.equal(tasksDir.dirs.get("versions").dirs.get("auto_1").files.size, 3);
+
+  // 4. Dot activity topics list -> detail -> paginated vs complete items
+  await sendJson(`/backend-api/tbo/${dotId}/activity/topics?limit=20`, {
+    data: [
+      { id: topicA, title: "ROE Maze", status: "in_progress", last_activity_at: 200 },
+      { id: topicB, title: "Travel Prep", status: "complete", last_activity_at: 190 },
+    ],
+    next_cursor: null,
+  });
+  const topicsDir = w.root.dirs.get("chatgpt-raw").dirs.get("dots").dirs.get("topics");
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicA}.backup.json`)).coverage, "partial");
+
+  await sendJson(`/backend-api/tbo/${dotId}/activity/topics/${topicA}`, {
+    id: topicA, title: "ROE Maze", description: "Detailed check", status: "complete", last_activity_at: 250,
+  });
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicA}.backup.json`)).coverage, "branch");
+
+  await sendJson(`/backend-api/tbo/${dotId}/activity/topics/${topicA}/items?limit=10`, {
+    topic: { id: topicA, title: "ROE Maze", status: "complete", last_activity_at: 250 },
+    data: [{ id: "item_1", created_at: 210, summary: "Run 1" }],
+    next_cursor: "cursor_2",
+  });
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicA}-items.backup.json`)).coverage, "partial");
+
+  // 5. Complete /items promotes topicB from list summary to branch; /activity/topics/<id>/messages handles Unix `at` and `before` cursor
+  const roomHex = "6b10e60a9be083eca114ab520ceebfd9";
+  await sendJson(`/backend-api/tbo/${dotId}/activity/topics/${topicB}/items?limit=5&include_message_sources=true`, {
+    topic: { id: topicB, title: "Travel Prep", description: "Sent script", status: "complete", last_activity_at: "2026-12-17T03:53:08.955Z" },
+    start: { label: "Task started", created_at: "2026-12-17T03:49:57.415Z" },
+    has_visible_messages: true,
+    data: [{ id: "item_b1", title: "Sent the script", description: "Asked for key", status: "complete", completed_at: "2026-12-17T03:53:08.754Z" }],
+    next_cursor: null,
+  });
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicB}.backup.json`)).coverage, "branch");
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicB}-items.backup.json`)).coverage, "branch");
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicB}-items.backup.json`)).query.include_message_sources, "true");
+
+  await sendJson(`/backend-api/messaging/rooms/${roomHex}/activity/topics/${topicB}/messages?include_room_messages=true`, {
+    messages: [{ id: "m_b2", at: 1797479578.32, speaker: "dot", text: "Sent!" }],
+    before: "older_cursor",
+  });
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicB}-messages.backup.json`)).coverage, "partial");
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicB}-messages.backup.json`)).updateTime, 1797479578.32);
+
+  await sendJson(`/backend-api/messaging/rooms/${roomHex}/activity/topics/${topicB}/messages?include_room_messages=true`, {
+    messages: [
+      { id: "m_b2", at: 1797479578.32, speaker: "dot", text: "Sent!" },
+      { id: "m_b1", at: 1797479378.30, speaker: "owner", text: "Share script" },
+    ],
+    before: null,
+  });
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicB}-messages.backup.json`)).coverage, "branch");
+  assert.equal(JSON.parse(topicsDir.files.get(`${topicB}-messages.backup.json`)).query.include_room_messages, "true");
+});
+
+test("Claude Duet captures channels, timelines, live SSE, task threads, tasks, sessions, and triggers while holding partial/error responses safely", async () => {
+  const w = await workerHarness();
+  w.values.claudeBackupEnabled = true;
+  const org = "ed20bd8b-2f6d-45b1-8f86-4e90225ae6d5";
+  const chanId = "chan_01KJ2DX99TW8N8Z6X6A6RGNTF5";
+  const threadId = "cmsg_01THREADROOT123456";
+  const cookieDoc = { cookie: `lastActiveOrg=${org}`, readyState: "complete" };
+
+  const sendClaude = async (route, responseInit, method = "GET", body = null) => {
+    const resp = responseInit instanceof Response ? responseInit : Response.json(responseInit);
+    const h = await captureHarness(() => Promise.resolve(resp), "https://claude.ai/duet?pane=tasks", { document: cookieDoc });
+    await h.context.fetch(route, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+    for (const r of await h.done()) await w.api.receiveChatgptCapture(r, { tab: { id: 2 } }, "claude");
+    await w.api.serialBackup(() => w.api.flushChatgptCaptures(false, "claude"));
+    return h;
+  };
+
+  // Seed account
+  await sendClaude(`/edge-api/bootstrap/${org}/app_start`, {
+    account: { uuid: "c31d198b-5716-43d5-a43c-6a67a242fa66", email_address: "sanand@s-anand.net", full_name: "Anand S" },
+    organization: { uuid: org, name: "Anand" },
+  });
+
+  // 1. Empty request-cards:list poll causes zero disk churn
+  await sendClaude("/v1/code/aibo/request-cards:list", { entries: [], nothing_waits_as_of_ms: 1000 }, "POST", {});
+  const orgDir = w.root.dirs.get("claude-raw").dirs.get(org);
+  assert.equal(orgDir, undefined);
+
+  // 2. Paginated timeline saved as partial, then full timeline promotes to branch, then ?bound_only=true does NOT overwrite
+  const msg1 = { id: "cmsg_01MSG000000000001", channel_id: chanId, created_at: "2026-12-18T01:00:00Z", body: "First" };
+  const msg2 = { id: "cmsg_01MSG000000000002", channel_id: chanId, created_at: "2026-12-18T01:05:00Z", body: "Second" };
+  await sendClaude(`/v1/code/channels/${chanId}/timeline?limit=1`, { began_composed_served: true, data: [msg2], next_cursor: "older" });
+  const channelsDir = w.root.dirs.get("claude-raw").dirs.get(org).dirs.get("duet").dirs.get("channels");
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.backup.json`)).coverage, "partial");
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.backup.json`)).accountId, "sanand@s-anand.net");
+
+  await sendClaude(`/v1/code/channels/${chanId}/timeline?limit=200`, { began_composed_served: true, data: [msg2, msg1], next_cursor: null });
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.backup.json`)).coverage, "branch");
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.json`)).data.length, 2);
+
+  await sendClaude(`/v1/code/channels/${chanId}/timeline?bound_only=true`, { began_composed_served: true, data: [], next_cursor: null });
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.json`)).data.length, 2);
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.backup.json`)).coverage, "branch");
+
+  // 3. Live SSE stream filters keepalives/tokens and merges live message immediately
+  const sseBody = [
+    ": keepalive\n\n",
+    'data: {"resume_token":"NEVER-PERSIST-SSE"}\n\n',
+    `event: message\ndata: ${JSON.stringify({ message: { id: "cmsg_01MSG000000000003", channel_id: chanId, created_at: "2026-12-18T01:10:00Z", body: "Live third!" } })}\n\n`,
+  ].join("");
+  const sseCapture = await sendClaude(`/v1/code/channels/${chanId}/messages/stream?resume_token=SECRET_QP`, new Response(sseBody, { headers: { "content-type": "text/event-stream" } }));
+  assert.doesNotMatch(JSON.stringify(sseCapture.records), /NEVER-PERSIST-SSE|SECRET_QP|keepalive/);
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.json`)).data.length, 3);
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.backup.json`)).coverage, "branch");
+
+  // 4. Duet tasks board + individual tasks + task thread linkage + additive catalog
+  await sendClaude(`/v1/code/aibo/channels/${chanId}/tasks`, {
+    artifact_id: "art_1",
+    decisions_held_back: 0,
+    tasks: [
+      { id: "utask_1", updated_at: "2026-12-18T02:00:00Z", thread_own_session_id: "cse_01SESSION123456", data: { title: "Audit repo", section: "doing", done: false, stepsSaved: false, threadRootId: threadId, threadState: { status: "working" } } },
+      { id: "utask_2", updated_at: "2026-12-18T01:30:00Z", data: { title: "Ship release", section: "done", done: true, stepsSaved: true, threadState: { status: "idle" } } },
+    ],
+  });
+  const duetDir = w.root.dirs.get("claude-raw").dirs.get(org).dirs.get("duet");
+  const duetTasks = duetDir.dirs.get("tasks");
+  assert.equal(JSON.parse(duetTasks.files.get("utask_1.backup.json")).coverage, "partial");
+  assert.equal(JSON.parse(duetTasks.files.get("utask_2.backup.json")).coverage, "branch");
+
+  // Task 1 finishes; response happens to be filtered to only utask_1 -> utask_2 stays in catalog and on disk!
+  await sendClaude(`/v1/code/aibo/channels/${chanId}/tasks`, {
+    artifact_id: "art_1",
+    decisions_held_back: 0,
+    tasks: [
+      { id: "utask_1", updated_at: "2026-12-18T02:10:00Z", thread_own_session_id: "cse_01SESSION123456", data: { title: "Audit repo", section: "done", done: true, stepsSaved: true, outcome: "All clean", threadRootId: threadId, threadState: { status: "idle" } } },
+    ],
+  });
+  assert.equal(JSON.parse(duetTasks.files.get("utask_1.backup.json")).coverage, "branch");
+  const duetTaskCatalog = JSON.parse(duetTasks.files.get("catalog.json"));
+  assert.equal(duetTaskCatalog.utask_1.done, true);
+  assert.equal(duetTaskCatalog.utask_2.title, "Ship release");
+
+  // Task thread records taskId in provenance
+  await sendClaude(`/v1/code/channels/${chanId}/threads/${threadId}`, {
+    data: [
+      { id: threadId, created_at: "2026-12-18T02:00:00Z", body: JSON.stringify({ kind: "aibo_task_thread", task_id: "utask_1" }) },
+      { id: "cmsg_01REPLY123456", created_at: "2026-12-18T02:05:00Z", body: "Completed step 1." },
+    ],
+  });
+  assert.equal(JSON.parse(duetDir.dirs.get("threads").files.get(`${threadId}.backup.json`)).taskId, "utask_1");
+
+  // 5. Sessions and triggers sanitize tokens and block /api-token
+  const sessCap = await sendClaude("/v1/code/sessions", {
+    data: [{ id: "cse_01SESSION123456", title: "Audit repo session", status: "idle", updated_at: "2026-12-18T02:10:00Z", resume_token: "SESSION-SECRET" }],
+  });
+  assert.doesNotMatch(JSON.stringify(sessCap.records), /SESSION-SECRET/);
+  assert.equal(JSON.parse(duetDir.dirs.get("sessions").files.get("cse_01SESSION123456.backup.json")).coverage, "partial");
+
+  const trigCap = await sendClaude("/v1/code/triggers", {
+    data: [{ id: "trig_01ROUTINE123456", name: "Morning brief", enabled: true, updated_at: "2026-12-18T02:00:00Z", api_token_hint: "sk-ant-hint", last_run: { status: "succeeded" } }],
+  });
+  assert.doesNotMatch(JSON.stringify(trigCap.records), /sk-ant-hint/);
+  assert.equal(JSON.parse(duetDir.dirs.get("triggers").files.get("trig_01ROUTINE123456.backup.json")).coverage, "branch");
+
+  const blockedTokenRoute = await captureHarness(() => Promise.resolve(Response.json({ token: "SECRET" })), "https://claude.ai/duet", { document: cookieDoc });
+  await blockedTokenRoute.context.fetch("/v1/code/triggers/trig_01ROUTINE123456/api-token", { method: "POST" });
+  assert.equal(blockedTokenRoute.records.length, 0);
+
+  // 6. Folder disconnect queues Duet captures and HTTP 503 preserves existing snapshot while writing diagnostics on reconnect
+  w.connect(false);
+  const errHook = await captureHarness(
+    () => Promise.resolve(new Response('{"error":"overloaded"}', { status: 503, headers: { "content-type": "application/json" } })),
+    "https://claude.ai/duet?pane=tasks",
+    { document: cookieDoc },
+  );
+  await errHook.context.fetch(`/v1/code/channels/${chanId}/timeline?limit=200`);
+  const errRecords = await errHook.done();
+  for (const r of errRecords) await w.api.receiveChatgptCapture(r, { tab: { id: 2 } }, "claude");
+  await w.api.serialBackup(async () => {});
+  assert.ok(Object.keys(w.values).some((k) => k.startsWith("claude-pending:")));
+  w.connect(true);
+  await w.api.serialBackup(() => w.api.flushChatgptCaptures(false, "claude"));
+  assert.equal(Object.keys(w.values).filter((k) => k.startsWith("claude-pending:")).length, 0);
+  assert.equal(JSON.parse(channelsDir.files.get(`${chanId}.json`)).data.length, 3);
+  const diag = JSON.parse(w.root.dirs.get("claude-raw").dirs.get("events").dirs.get(`2-${errRecords[0].captureId}`).files.get("diagnostic.json"));
+  assert.equal(diag.httpStatus, 503);
+  assert.equal(diag.accountId, "sanand@s-anand.net");
 });
