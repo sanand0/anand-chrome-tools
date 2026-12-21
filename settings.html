@@ -155,6 +155,20 @@
           <p class="meta full-only">Capture saves conversation-cache JSON, raw RPC data, and Duet channels and tasks to <code>claude-raw/</code> without extra Claude requests. Older messages and alternative replies may be missing from the cache.</p>
           <p class="meta full-only">Enable capture only for conversations you are authorized to save. Review the <a href="https://www.anthropic.com/legal/consumer-terms" target="_blank" rel="noreferrer">Anthropic Consumer Terms</a> and your workspace rules. Passive backups are not explicitly exempted from access restrictions.</p>
         </section>
+        <section aria-labelledby="gemini-heading">
+          <div class="heading">
+            <h2 id="gemini-heading">Gemini backups</h2>
+            <label class="switch"><input id="gemini-enable" type="checkbox" aria-label="Enable Gemini capture" disabled />Capture</label>
+          </div>
+          <div class="row-actions">
+            <button id="gemini-sync" class="backup-save" type="button" disabled>Save pending fragments</button>
+            <p id="gemini-last-saved" class="meta" hidden></p>
+          </div>
+          <p id="gemini-notice" class="notice" role="status" hidden></p>
+          <p id="gemini-detail" class="meta info full-only"></p>
+          <p class="meta full-only">Capture saves conversation lists, opened conversations, and streamed replies across accounts to <code>gemini-raw/</code> locally as you browse, without extra Gemini requests. Reload open tabs after enabling.</p>
+          <p class="meta full-only">Enable capture only for conversations you are authorized to save. Review the <a href="https://policies.google.com/terms" target="_blank" rel="noreferrer">Google Terms of Service</a> and your workspace rules.</p>
+        </section>
       </div>
     </main>
     <script type="module" src="settings.js"></script>

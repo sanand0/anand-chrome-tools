@@ -650,9 +650,10 @@ async function captureHarness(fetch, url = "https://chatgpt.com/c/12345678-1234-
     addEventListener: (type, listener) => listeners.set(type, listener),
     removeEventListener: (type) => listeners.delete(type),
   };
-  const context = { window, location: new URL(url), fetch, crypto, Response, Request, URL, URLSearchParams, TextDecoder, TextEncoder, btoa, structuredClone, setTimeout, clearTimeout, ...extra };
+  const context = { window, location: new URL(url), fetch, crypto, Response, Request, URL, URLSearchParams, TextDecoder, TextEncoder, atob, btoa, structuredClone, setTimeout, clearTimeout, ...extra };
   runInNewContext(readFileSync(new URL("./chatgpt-capture.js", import.meta.url), "utf8"), context);
-  const site = new URL(url).hostname === "chatgpt.com" ? "chatgpt" : "claude";
+  const host = new URL(url).hostname;
+  const site = host === "chatgpt.com" ? "chatgpt" : host === "gemini.google.com" ? "gemini" : "claude";
   listeners.get("message")({ source: window, origin: context.location.origin, data: { channel: `anand-${site}-backup-v1`, control: "ready" } });
   const done = async () => {
     for (let attempt = 0; attempt < 100 && !records.some((r) => r.kind === "end"); attempt++) await new Promise((r) => setTimeout(r, 5));
@@ -1932,4 +1933,280 @@ test("Claude Duet captures channels, timelines, live SSE, task threads, tasks, s
   const diag = JSON.parse(w.root.dirs.get("claude-raw").dirs.get("events").dirs.get(`2-${errRecords[0].captureId}`).files.get("diagnostic.json"));
   assert.equal(diag.httpStatus, 503);
   assert.equal(diag.accountId, "sanand@s-anand.net");
+});
+
+function geminiBatchResponse(rpcId, payload) {
+  const frame = JSON.stringify([["wrb.fr", rpcId, JSON.stringify(payload), null, null, null, "generic"]]);
+  return `)]}'\n\n${frame.length}\n${frame}\n`;
+}
+
+function geminiBatchBody(rpcId, args, at = "SECRET_XSRF_TOKEN:999") {
+  const params = new URLSearchParams();
+  params.set("f.req", JSON.stringify([[[rpcId, JSON.stringify(args), null, "generic"]]]));
+  params.set("at", at);
+  return params.toString();
+}
+
+test("Gemini snapshot classification distinguishes complete branches, paginated pages, incomplete drafts, and cycles", () => {
+  const core = globalThis.AnandPaletteCore;
+  const convId = "c_1568f2d6533c6e2e";
+  const turn1 = [[convId, "r_1111111111111111"], null, [["First prompt"]], [[["rc_1111111111111111", ["First reply"]]]], [1797830000, 100000000]];
+  const turn2 = [[convId, "r_2222222222222222"], [convId, "r_1111111111111111", "rc_1111111111111111"], [["Second prompt"]], [[["rc_2222222222222222", ["Second reply"]]]], [1797830060, 500000000]];
+
+  const full = core.geminiSnapshot([[turn2, turn1], null, null, []], convId, false);
+  assert.equal(full.coverage, "branch");
+  assert.equal(full.updateTime, 1797830060500);
+  assert.equal(Object.keys(full.messages).length, 2);
+
+  // Paginated by nextCursor or request cursor -> partial
+  assert.equal(core.geminiSnapshot([[turn2, turn1], "next_page_cursor", null, []], convId, false).coverage, "partial");
+  assert.equal(core.geminiSnapshot([[turn2, turn1], null, null, []], convId, true).coverage, "partial");
+
+  // Missing parent (orphan slice) -> partial
+  assert.equal(core.geminiSnapshot([[turn2], null, null, []], convId, false).coverage, "partial");
+
+  // Incomplete draft -> partial
+  const inProgress = [[convId, "r_3333333333333333"], [convId, "r_2222222222222222", "rc_2222222222222222"], [["Third"]], [[]], [1797830120, 0]];
+  assert.equal(core.geminiSnapshot([[inProgress, turn2, turn1], null, null, []], convId, false).coverage, "partial");
+
+  // Parent cycle -> partial
+  const cycA = [[convId, "r_aaaaaaaaaaaaaaaa"], [convId, "r_bbbbbbbbbbbbbbbb", "rc_b"], [["A"]], [[["rc_a", ["a"]]]], [1797830000, 0]];
+  const cycB = [[convId, "r_bbbbbbbbbbbbbbbb"], [convId, "r_aaaaaaaaaaaaaaaa", "rc_a"], [["B"]], [[["rc_b", ["b"]]]], [1797830010, 0]];
+  assert.equal(core.geminiSnapshot([[cycA, cycB], null, null, []], convId, false).coverage, "partial");
+
+  // Mismatched conversation ID or empty turns -> null
+  assert.equal(core.geminiSnapshot([[turn1], null], "c_9999999999999999", false), null);
+  assert.equal(core.geminiSnapshot([[], null], convId, false), null);
+
+  // Promotion: partial held after branch; delayed held; newer complete promoted
+  const prev = { ...full, startedAt: 1000, finishedAt: 2000 };
+  const partialNext = { ...core.geminiSnapshot([[turn2], "cursor"], convId, false), startedAt: 3000, finishedAt: 4000 };
+  assert.equal(core.chatgptPromotion(prev, partialNext), "partial");
+  const delayedNext = { ...full, updateTime: full.updateTime + 5000, startedAt: 1500, finishedAt: 5000 };
+  assert.equal(core.chatgptPromotion(prev, delayedNext), "overlapping-or-delayed");
+  const turn3 = [[convId, "r_3333333333333333"], [convId, "r_2222222222222222", "rc_2222222222222222"], [["Third"]], [[["rc_3333333333333333", ["Third reply"]]]], [1797830120, 0]];
+  const newerFull = { ...core.geminiSnapshot([[turn3, turn2, turn1], null], convId, false), startedAt: 3000, finishedAt: 4000 };
+  assert.equal(core.chatgptPromotion(prev, newerFull), "promote");
+});
+
+test("Gemini backups capture multi-account lists, conversations, partial/delayed holds, errors, and streamed XHR/fetch replies without secrets", async () => {
+  const w = await workerHarness();
+  w.values.geminiBackupEnabled = true;
+
+  const conv0 = "c_1568f2d6533c6e2e";
+  const conv1 = "c_d3dbb6dc1a8a3e54";
+  const wiz0 = { oPEP7c: "root.node@gmail.com", S06Grb: "108207362455575853987", eptZe: "/_/BardChatUi/", SNlM0e: "NEVER_PERSIST_SNLM0E_0", TSDtV: '{"token":"NEVER_PERSIST_TSDTV"}' };
+  const wiz1 = { oPEP7c: "s.anand@straive.com", S06Grb: "105685292426632572114", eptZe: "/u/1/_/BardChatUi/", SNlM0e: "NEVER_PERSIST_SNLM0E_1" };
+
+  const sendGemini = async ({ pageUrl, wiz, route, body, response, tabId }) => {
+    const h = await captureHarness(
+      () => Promise.resolve(response instanceof Response ? response : new Response(response, { status: 200, headers: { "content-type": "application/json; charset=utf-8" } })),
+      pageUrl,
+      { WIZ_global_data: wiz, document: { readyState: "complete", querySelector: () => null } },
+    );
+    await h.context.fetch(route, { method: "POST", body });
+    const recs = await h.done();
+    for (const r of recs) await w.api.receiveChatgptCapture(r, { tab: { id: tabId } }, "gemini");
+    await w.api.serialBackup(() => w.api.flushChatgptCaptures(false, "gemini"));
+    return { h, recs };
+  };
+
+  // 1. Account profile (o30O0e) + conversation list (MaZiqc) on both /app (u/0) and /u/1/app (u/1)
+  const o30 = (gaia, name, email) => [[["me", 1, [gaia, null, [[null, name]], null, null, null, null, null, null, [[null, email]]]]]];
+  await sendGemini({
+    pageUrl: "https://gemini.google.com/app",
+    wiz: wiz0,
+    route: "/_/BardChatUi/data/batchexecute?rpcids=o30O0e&source-path=%2Fapp&f.sid=SECRET_SID_0",
+    body: geminiBatchBody("o30O0e", [["me"]], "SECRET_AT_0"),
+    response: geminiBatchResponse("o30O0e", o30("108207362455575853987", "Anand S", "root.node@gmail.com")),
+    tabId: 10,
+  });
+  await sendGemini({
+    pageUrl: "https://gemini.google.com/u/1/app",
+    wiz: wiz1,
+    route: "/u/1/_/BardChatUi/data/batchexecute?rpcids=o30O0e&source-path=%2Fu%2F1%2Fapp&f.sid=SECRET_SID_1",
+    body: geminiBatchBody("o30O0e", [["me"]], "SECRET_AT_1"),
+    response: geminiBatchResponse("o30O0e", o30("105685292426632572114", "Anand Subramanian", "s.anand@straive.com")),
+    tabId: 11,
+  });
+
+  const geminiDir = w.root.dirs.get("gemini-raw");
+  const accountsFile = JSON.parse(geminiDir.files.get("accounts.json"));
+  assert.equal(accountsFile.accounts["root.node@gmail.com"].gaiaId, "108207362455575853987");
+  assert.equal(accountsFile.accounts["root.node@gmail.com"].authUser, "0");
+  assert.equal(accountsFile.accounts["s.anand@straive.com"].gaiaId, "105685292426632572114");
+  assert.equal(accountsFile.accounts["s.anand@straive.com"].authUser, "1");
+  assert.doesNotMatch(geminiDir.files.get("accounts.json"), /NEVER_PERSIST|SECRET_AT|SECRET_SID/);
+
+  const makeCatalogItem = (id, title, sec, rc) => {
+    const row = Array(25).fill(null);
+    row[0] = id; row[1] = title; row[5] = [sec, 500000000]; row[21] = rc;
+    return row;
+  };
+  await sendGemini({
+    pageUrl: "https://gemini.google.com/app",
+    wiz: wiz0,
+    route: "/_/BardChatUi/data/batchexecute?rpcids=MaZiqc&source-path=%2Fapp",
+    body: geminiBatchBody("MaZiqc", [36, null], "SECRET_AT_0"),
+    response: geminiBatchResponse("MaZiqc", [null, "cursor0", [makeCatalogItem(conv0, "Technologies of Social Distancing", 1797839775, "rc_afb7e9e3b9f61f7a")]]),
+    tabId: 10,
+  });
+  await sendGemini({
+    pageUrl: "https://gemini.google.com/u/1/app",
+    wiz: wiz1,
+    route: "/u/1/_/BardChatUi/data/batchexecute?rpcids=MaZiqc&source-path=%2Fu%2F1%2Fapp",
+    body: geminiBatchBody("MaZiqc", [36, null], "SECRET_AT_1"),
+    response: geminiBatchResponse("MaZiqc", [null, "cursor1", [makeCatalogItem(conv1, "Understanding SVD Intuitively", 1797836364, "rc_a1645a240563db03")]]),
+    tabId: 11,
+  });
+
+  const catalog = JSON.parse(geminiDir.files.get("catalog.json"));
+  assert.equal(catalog[conv0].accountId, "root.node@gmail.com");
+  assert.equal(catalog[conv0].authUser, "0");
+  assert.equal(catalog[conv0].title, "Technologies of Social Distancing");
+  assert.equal(catalog[conv0].lastResponseId, "rc_afb7e9e3b9f61f7a");
+  assert.equal(catalog[conv1].accountId, "s.anand@straive.com");
+  assert.equal(catalog[conv1].authUser, "1");
+  assert.equal(catalog[conv1].title, "Understanding SVD Intuitively");
+
+  // 2. Opened conversation (hNvQHb) on /u/1/app -> saved as complete branch with recognizable account + URL
+  const t1 = [[conv1, "r_5331aa2c9b4641d1"], null, [["Ultra-intuitive explainer for SVD"]], [[["rc_5202cc36da22447e", ["SVD rotates, scales, rotates."]]]], [1797836333, 345853000]];
+  const t2 = [[conv1, "r_1be401aa15e62501"], [conv1, "r_5331aa2c9b4641d1", "rc_5202cc36da22447e"], [["Build an interactive 2D SVD visualizer"]], [[["rc_a1645a240563db03", ["Here is the visualizer."]]]], [1797836364, 726007000]];
+  const { recs: hnvRecs } = await sendGemini({
+    pageUrl: `https://gemini.google.com/u/1/app/${conv1.slice(2)}`,
+    wiz: wiz1,
+    route: "/u/1/_/BardChatUi/data/batchexecute?rpcids=hNvQHb&source-path=%2Fu%2F1%2Fapp%2Fd3dbb6dc1a8a3e54",
+    body: geminiBatchBody("hNvQHb", [conv1, 10, null, 1], "SECRET_AT_1"),
+    response: geminiBatchResponse("hNvQHb", [[t2, t1], null, null, []]),
+    tabId: 11,
+  });
+  assert.doesNotMatch(JSON.stringify(hnvRecs), /SECRET_AT_1|NEVER_PERSIST/);
+  const conv1Meta = JSON.parse(geminiDir.files.get(`${conv1}.backup.json`));
+  assert.equal(conv1Meta.coverage, "branch");
+  assert.equal(conv1Meta.accountId, "s.anand@straive.com");
+  assert.equal(conv1Meta.authUser, "1");
+  assert.equal(conv1Meta.url, `https://gemini.google.com/u/1/app/${conv1.slice(2)}`);
+  assert.equal(JSON.parse(geminiDir.files.get(`${conv1}.json`))[0].length, 2);
+
+  // 3. Partial paginated hNvQHb does NOT overwrite complete branch; both versions retained
+  await sendGemini({
+    pageUrl: `https://gemini.google.com/u/1/app/${conv1.slice(2)}`,
+    wiz: wiz1,
+    route: "/u/1/_/BardChatUi/data/batchexecute?rpcids=hNvQHb",
+    body: geminiBatchBody("hNvQHb", [conv1, 1, "older_cursor", 1], "SECRET_AT_1"),
+    response: geminiBatchResponse("hNvQHb", [[t1], "even_older", null, []]),
+    tabId: 11,
+  });
+  assert.equal(JSON.parse(geminiDir.files.get(`${conv1}.json`))[0].length, 2);
+  assert.equal(JSON.parse(geminiDir.files.get(`${conv1}.backup.json`)).coverage, "branch");
+  assert.equal(geminiDir.dirs.get("versions").dirs.get(conv1).files.size, 2);
+
+  // 4. HTTP 500 error and malformed hNvQHb stay diagnostic-only and preserve good snapshot
+  const { recs: err500 } = await sendGemini({
+    pageUrl: `https://gemini.google.com/u/1/app/${conv1.slice(2)}`,
+    wiz: wiz1,
+    route: "/u/1/_/BardChatUi/data/batchexecute?rpcids=hNvQHb",
+    body: geminiBatchBody("hNvQHb", [conv1, 10, null, 1], "SECRET_AT_1"),
+    response: new Response("Internal Server Error", { status: 500, headers: { "content-type": "text/plain" } }),
+    tabId: 11,
+  });
+  const diag500 = JSON.parse(geminiDir.dirs.get("events").dirs.get(`11-${err500[0].captureId}`).files.get("diagnostic.json"));
+  assert.equal(diag500.httpStatus, 500);
+  assert.equal(diag500.accountId, "s.anand@straive.com");
+  assert.equal(JSON.parse(geminiDir.files.get(`${conv1}.json`))[0].length, 2);
+
+  // 5. StreamGenerate via fetch strips at= and archives streamed reply event
+  const { recs: streamGenRecs } = await sendGemini({
+    pageUrl: `https://gemini.google.com/app/${conv0.slice(2)}`,
+    wiz: wiz0,
+    route: "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?f.sid=SECRET_SID",
+    body: `f.req=${encodeURIComponent(JSON.stringify([null, JSON.stringify([["Hello Gemini"], null, [conv0, "r_0", "rc_0"]])]))}&at=SECRET_AT_STREAM`,
+    response: geminiBatchResponse(null, [null, [conv0, "r_new"], null, null, [["rc_new", ["Hello human!"]]]]),
+    tabId: 10,
+  });
+  assert.doesNotMatch(JSON.stringify(streamGenRecs), /SECRET_AT_STREAM|SECRET_SID/);
+  const sgEvent = geminiDir.dirs.get("events").dirs.get(`10-${streamGenRecs[0].captureId}`);
+  assert.ok(sgEvent.files.size >= 3);
+  assert.equal(JSON.parse(sgEvent.files.get("00000.json")).accountId, "root.node@gmail.com");
+
+  // 6. WebChannel processSession via XMLHttpRequest: skips keepalives, strips query secrets & ofs=0 attestation, captures prompt + stream + abort
+  class FakeXHR {
+    constructor() {
+      this._listeners = new Map();
+      this.status = 0;
+      this.responseText = "";
+    }
+    open(method, url) { this._method = method; this._url = url; }
+    send(body) { this._body = body; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    getResponseHeader(name) { return name.toLowerCase() === "content-type" ? "text/plain; charset=utf-8" : null; }
+    _emit(type) { for (const fn of this._listeners.get(type) || []) fn({ type }); }
+  }
+  const origOpen = FakeXHR.prototype.open;
+  const origSend = FakeXHR.prototype.send;
+  const xhrHarness = await captureHarness(
+    () => Promise.resolve(new Response("ok")),
+    "https://gemini.google.com/app",
+    { WIZ_global_data: wiz0, XMLHttpRequest: FakeXHR, document: { readyState: "complete", querySelector: () => null } },
+  );
+
+  // POST count=0 and ofs=0 (attestation) MUST be ignored
+  const xhrHandshake = new xhrHarness.context.XMLHttpRequest();
+  xhrHandshake.open("POST", "https://geminiweb-pa.clients6.google.com/v1/processSession?VER=8&gsessionid=SECRET_GSESS&key=SECRET_KEY");
+  xhrHandshake.send("count=0");
+  xhrHandshake.status = 200;
+  xhrHandshake._emit("load");
+
+  const xhrAttest = new xhrHarness.context.XMLHttpRequest();
+  xhrAttest.open("POST", "https://geminiweb-pa.clients6.google.com/v1/processSession?VER=8&gsessionid=SECRET_GSESS");
+  xhrAttest.send("count=1&ofs=0&req0___data__=ATTESTATION_BLOB_NEVER_SAVE");
+  xhrAttest.status = 200;
+  xhrAttest._emit("load");
+
+  // POST ofs=1 (user prompt) IS captured without query secrets
+  const xhrPrompt = new xhrHarness.context.XMLHttpRequest();
+  xhrPrompt.open("POST", "https://geminiweb-pa.clients6.google.com/v1/processSession?VER=8&gsessionid=SECRET_GSESS&$httpHeaders=Authorization%3ASAPISIDHASH");
+  xhrPrompt.send(`count=1&ofs=1&req0___data__=${encodeURIComponent(btoa("Reply with pong"))}`);
+  xhrPrompt.status = 200;
+  xhrPrompt._emit("load");
+
+  // GET stream: keepalive ignored, protobuf frame with convId captured, abort recorded as incomplete
+  const xhrStream = new xhrHarness.context.XMLHttpRequest();
+  xhrStream.open("GET", "https://geminiweb-pa.clients6.google.com/v1/processSession?gsessionid=SECRET_GSESS&SID=SECRET_SID");
+  xhrStream.send();
+  xhrStream.status = 200;
+  xhrStream.responseText = '14\n[[1,["noop"]]]14\n[[2,["CgA="]]]';
+  xhrStream._emit("progress");
+  const payloadB64 = btoa(`\n\x12${conv0}\x12\x12r_stream1234567890*pong`);
+  xhrStream.responseText += `\n80\n[[3,["${payloadB64}"]]]`;
+  xhrStream._emit("progress");
+  xhrStream._emit("abort");
+
+  const xhrRecs = xhrHarness.records.filter((r) => r.path === "/v1/processSession");
+  assert.doesNotMatch(JSON.stringify(xhrRecs), /SECRET_GSESS|SECRET_SID|SECRET_KEY|SAPISIDHASH|ATTESTATION_BLOB|noop/);
+  const streamEnd = xhrRecs.find((r) => r.method === "GET" && r.kind === "end");
+  assert.equal(streamEnd.complete, false);
+  assert.equal(streamEnd.reason, "XHR aborted");
+  assert.equal(streamEnd.streamConversationId, conv0);
+  assert.ok(xhrRecs.some((r) => r.method === "POST" && r.kind === "start" && r.request?.ofs === 1));
+
+  for (const r of xhrRecs) await w.api.receiveChatgptCapture(r, { tab: { id: 10 } }, "gemini");
+  await w.api.serialBackup(() => w.api.flushChatgptCaptures(false, "gemini"));
+  assert.ok(geminiDir.dirs.get("events").dirs.has(`10-${streamEnd.captureId}`));
+
+  // stop() restores both fetch and XMLHttpRequest.prototype methods, and /share/ pages are skipped
+  xhrHarness.stop();
+  assert.equal(FakeXHR.prototype.open, origOpen);
+  assert.equal(FakeXHR.prototype.send, origSend);
+
+  const shareHarness = await captureHarness(
+    () => Promise.resolve(new Response(geminiBatchResponse("hNvQHb", [[t1], null]))),
+    "https://gemini.google.com/share/abc123",
+    { WIZ_global_data: wiz0, document: { readyState: "complete", querySelector: () => null } },
+  );
+  await shareHarness.context.fetch("/_/BardChatUi/data/batchexecute?rpcids=hNvQHb", { method: "POST", body: geminiBatchBody("hNvQHb", [conv0, 10, null]) });
+  assert.equal(shareHarness.records.filter((r) => r.path.includes("batchexecute")).length, 0);
 });

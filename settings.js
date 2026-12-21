@@ -36,7 +36,7 @@ theme.addEventListener("click", () => {
 darkMode.addEventListener("change", renderTheme);
 renderTheme();
 
-const backups = Object.entries({ chatgpt: "ChatGPT", claude: "Claude" }).map(([site, label]) => ({
+const backups = Object.entries({ chatgpt: "ChatGPT", claude: "Claude", gemini: "Gemini" }).map(([site, label]) => ({
   site, label,
   enable: document.querySelector(`#${site}-enable`),
   sync: document.querySelector(`#${site}-sync`),
@@ -358,7 +358,7 @@ setInterval(() => { if (!document.hidden) void refreshMeetStatus(); }, 3000);
 let refreshTimer;
 chrome.storage.onChanged.addListener((changes, area) => {
   if (refreshTimer || area !== "local" || !Object.keys(changes).some((key) =>
-    key === "pendingLogs" || key === "lastLogSyncAt" || key.startsWith("chatgpt") || key.startsWith("claude") || key === "meetCaptionsEnabled")) return;
+    key === "pendingLogs" || key === "lastLogSyncAt" || key.startsWith("chatgpt") || key.startsWith("claude") || key.startsWith("gemini") || key === "meetCaptionsEnabled")) return;
   refreshTimer = setTimeout(() => {
     refreshTimer = undefined;
     void refreshStatus();

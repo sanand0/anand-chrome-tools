@@ -1,13 +1,36 @@
 # Prompts
 
-## Track Gemini, #TODO
+## Track Gemini, 21 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+agy --model gemini-4-neon --effort medium
+-->
 
 Add Gemini backup similar to ChatGPT and Claude. Reuse what's possible.
 Use my Edge on CDP localhost:9222 (devtools skill, background browsing) and use https://gemini.google.com/app as well as https://gemini.google.com/u/1/app.
 Save conversation lists, opened conversations, and streamed replies where available. Avoid extra requests.
 Make sure the account is captured recognizably - I use multiple accounts. Use a recognizable account ID.
+The logs will eventually be used by a script similar to `~/code/scripts/{claudecli,chatclai}` that will be written. Make sure it has enough information for it to function well.
+Feel free to update/reload the extension if allowed.
 
 Add tests. Verify all features live. - including partial/delayed responses, errors, etc.
+
+--- <!-- steering -->
+
+You are welcome to create a few test chats to test - but keep this minimal and make the most of each live test experiment.
+
+---
+
+Write and run a script that captures all conversations on both Gemini accounts so far.
+Make sure all data is logged.
+Think about how best to use opportunity to test the extension's capture mechanism and fix any errors / gaps.
+
+---
+
+Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and push.
+
+<!-- agy --conversation=0536cbdd-44b8-467b-8b1f-76188b45e1e9 -->
 
 ## Save Dot and Duet APIs, 19 Dec 2026
 

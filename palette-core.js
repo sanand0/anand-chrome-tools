@@ -428,6 +428,51 @@
     return { id, coverage, messages, updateTime: Number.isFinite(updateTime) ? updateTime : null, ...(typeof cache.fetchedAt === "number" ? { fetchedAt: cache.fetchedAt } : {}) };
   }
 
+  const GEMINI_CONV_ID = /^c_[0-9a-f]{8,32}$/i;
+  const GEMINI_RESP_ID = /^r_[0-9a-f]{8,32}$/i;
+
+  function geminiSnapshot(value, expectedId, paginated = false) {
+    if (!Array.isArray(value) || !Array.isArray(value[0]) || typeof expectedId !== "string" || !GEMINI_CONV_ID.test(expectedId)) return null;
+    const turns = value[0];
+    if (!turns.length) return null;
+    const messages = Object.create(null);
+    let maxTime = null;
+    let incompleteDraft = false;
+    for (const turn of turns) {
+      if (!Array.isArray(turn) || !Array.isArray(turn[0])) return null;
+      const [convId, respId] = turn[0];
+      if (convId !== expectedId || typeof respId !== "string" || !GEMINI_RESP_ID.test(respId)) return null;
+      const parent = Array.isArray(turn[1]) && typeof turn[1][1] === "string" && GEMINI_RESP_ID.test(turn[1][1]) ? turn[1][1] : null;
+      const drafts = Array.isArray(turn[3]?.[0]) ? turn[3][0] : [];
+      if (!drafts.length) incompleteDraft = true;
+      const ts = Array.isArray(turn[4]) && Number.isFinite(turn[4][0])
+        ? turn[4][0] * 1000 + Math.floor((Number.isFinite(turn[4][1]) ? turn[4][1] : 0) / 1e6)
+        : null;
+      if (ts !== null && (maxTime === null || ts > maxTime)) maxTime = ts;
+      messages[respId] = { id: respId, parent, content: [turn[2] ?? null, turn[3] ?? null], timestamp: ts };
+    }
+    const checked = new Set();
+    let cycle = false;
+    for (const id of Object.keys(messages)) {
+      let cur = id;
+      const path = new Set();
+      while (Object.hasOwn(messages, cur) && !checked.has(cur)) {
+        if (path.has(cur)) { cycle = true; break; }
+        path.add(cur);
+        cur = messages[cur].parent;
+      }
+      for (const seenId of path) checked.add(seenId);
+    }
+    const nextCursor = typeof value[1] === "string" && value[1].length > 0 ? value[1] : null;
+    const allParentsPresent = Object.values(messages).every((m) => !m.parent || Object.hasOwn(messages, m.parent));
+    const hasRoot = Object.values(messages).some((m) => !m.parent);
+    const coverage = !paginated && !nextCursor && !cycle && !incompleteDraft &&
+      turns.length === Object.keys(messages).length && allParentsPresent && hasRoot
+      ? "branch"
+      : "partial";
+    return { id: expectedId, coverage, messages, updateTime: maxTime };
+  }
+
   const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const SAFE_ENTITY_ID = /^(?!(?:catalog|versions|observations|events|diagnostics)$)[A-Za-z0-9_-]{4,120}(?:~[A-Za-z0-9_-]{4,120})?$/;
   const cleanLine = (value, max = 160) => {
@@ -464,6 +509,21 @@
   function recognizableAccount(site, raw = {}, known = {}) {
     const email = cleanEmail(raw?.email) ?? cleanEmail(known?.email);
     const name = cleanLine(raw?.name, 120) ?? cleanLine(known?.name, 120);
+    if (site === "gemini") {
+      const gaiaId = [raw?.gaiaId, known?.gaiaId].find((v) => typeof v === "string" && /^\d{10,30}$/.test(v)) ?? null;
+      const authUser = [raw?.authUser, known?.authUser].find((v) => typeof v === "string" && /^\d{1,2}$/.test(v)) ?? null;
+      const workspaceName = cleanLine(raw?.workspaceName, 120) ?? cleanLine(known?.workspaceName, 120);
+      const id = email ?? (gaiaId ? `gaia:${gaiaId}` : null) ?? (authUser !== null ? `u/${authUser}` : null);
+      if (!id) return null;
+      return {
+        id,
+        ...(email && { email }),
+        ...(name && { name }),
+        ...(gaiaId && { gaiaId }),
+        ...(authUser !== null && { authUser }),
+        ...(workspaceName && { workspaceName }),
+      };
+    }
     if (site === "claude") {
       const accountUuid = [raw?.accountUuid, known?.accountUuid].find((v) => typeof v === "string" && UUID_RE.test(v)) ?? null;
       const taggedId = [raw?.taggedId, known?.taggedId].find((v) => typeof v === "string" && /^user_[A-Za-z0-9]{8,64}$/.test(v)) ?? null;
@@ -877,6 +937,7 @@
     chatgptPromotion,
     chatgptSnapshot,
     claudeSnapshot,
+    geminiSnapshot,
     dotsRoomInfo,
     dotsSnapshot,
     entityPromotion,

@@ -9,7 +9,7 @@ A small, dependency-free Edge/Chrome extension for keyboard-first browser action
 3. Choose **Load unpacked** and select this directory.
 4. Open the extension's **Details** page and enable **Allow User Scripts** if you want to run bookmarklets.
 
-Pin Anand Chrome Tools from the browser’s Extensions menu. The toolbar popup shows the data folder, the three capture switches and pending saves. Click **Settings** for folder controls and backup diagnostics. **Choose folder** and the palette’s **Settings** command also open that tab.
+Pin Anand Chrome Tools from the browser’s Extensions menu. The toolbar popup shows the data folder, the four capture switches and pending saves. Click **Settings** for folder controls and backup diagnostics. **Choose folder** and the palette’s **Settings** command also open that tab.
 
 ## Automatic Google Meet captions
 
@@ -42,18 +42,19 @@ Bookmarklets are discovered recursively from any folder named **Bookmarklets** b
 
 ## Conversation backups
 
-The extension can save structured ChatGPT and Claude conversations, Dot chats, Duet channels, and tasks to your local data folder as you browse. Each site is off by default and has its own opt-in. Capture uses data the page already receives or caches and makes no additional requests to either service.
+The extension can save structured ChatGPT, Claude, and Gemini conversations, Dot chats, Duet channels, and tasks to your local data folder as you browse. Each site is off by default and has its own opt-in. Capture uses data the page already receives or caches and makes no additional requests to any service.
 
-1. Reload the updated extension and open **Settings**. Choose a data folder and enable capture under **ChatGPT backups** or **Claude backups** for conversations you are authorized to save. Review the applicable service terms and workspace rules before enabling. [OpenAI Terms of Use](https://openai.com/policies/terms-of-use), [Anthropic Consumer Terms](https://www.anthropic.com/legal/consumer-terms)
+1. Reload the updated extension and open **Settings**. Choose a data folder and enable capture under **ChatGPT backups**, **Claude backups**, or **Gemini backups** for conversations you are authorized to save. Review the applicable service terms and workspace rules before enabling. [OpenAI Terms of Use](https://openai.com/policies/terms-of-use), [Anthropic Consumer Terms](https://www.anthropic.com/legal/consumer-terms), [Google Terms of Service](https://policies.google.com/terms)
 2. Capture attaches to loaded tabs when enabled. Reload a tab to observe responses from the moment the app starts. Open conversations, scroll to load older pages, or visit alternative replies to expose them.
 3. The popup shows each site's pending fragment count and last save. Zero pending fragments means the local write queue is empty. Check the raw files for coverage of a specific conversation. The Settings tab shows the last observation and provisional data beneath each backup switch. Settings shows a freshness notice after six hours without a capture.
 
 | File in the data folder | Contents |
 | --- | --- |
-| `chatgpt-raw/<id>.json` or `claude-raw/<org>/<id>.json` | Latest accepted snapshot for that conversation (including ChatGPT Dot rooms, keyed by room UUID). The first available snapshot may be provisional. |
+| `chatgpt-raw/<id>.json`, `claude-raw/<org>/<id>.json`, or `gemini-raw/<id>.json` | Latest accepted snapshot for that conversation (including ChatGPT Dot rooms, keyed by room UUID, and Gemini `c_*` conversations). The first available snapshot may be provisional. |
 | `<site>-raw/accounts.json` | Observed accounts keyed by recognizable account ID (for example `user@example.com` or `user@example.com (Workspace)`), without credentials or session tokens. |
 | `chatgpt-raw/catalog.json` | Conversation UUIDs mapped to `{updateTime, title, accountId?}` from list responses already fetched by ChatGPT. An unknown title is `null`. Legacy numeric timestamps are upgraded when an equally recent or newer entry is observed. Use the catalog to spot gaps in saved snapshots. |
 | `claude-raw/<org>/catalog.json` | Conversation UUIDs mapped to `{updateTime, title, accountId?}` from conversation lists already fetched by Claude. Times are in Unix milliseconds. Claude's cached transcripts can omit titles. Open Claude's chat list and load older entries as needed to capture their titles. |
+| `gemini-raw/catalog.json` | Gemini conversation IDs (`c_*`) mapped to `{updateTime, title, accountId?, authUser?, lastResponseId?}` from `MaZiqc` conversation lists across `/app` and `/u/<n>/app` accounts. Times are in Unix milliseconds. |
 | `chatgpt-raw/dots/` and `chatgpt-raw/tasks/` | Dot profiles and threads (`dots/`), live turn status (`dots/rooms/`), Dot activity topics and run items (`dots/topics/`), and scheduled tasks/automations (`tasks/`), each with additive `catalog.json`, `versions/`, and `observations/`. |
 | `claude-raw/<org>/duet/` | Claude Duet channels, metadata, and artifacts (`channels/`), threads (`threads/`), task boards and individual tasks (`tasks/`), background/coding sessions (`sessions/`), and scheduled triggers (`triggers/`), each with additive `catalog.json`, `versions/`, and `observations/`. |
 | `<id>.backup.json` alongside the snapshot | Coverage (`tree`, `branch`, or `partial`), `accountId`, hash, and source and capture timing. Check coverage before treating a snapshot as complete. |
@@ -74,7 +75,8 @@ The raw folders are separate from rendered archives and official exports. The ba
 - Dots responses with pagination cursors, running task/topic summaries, and filtered or paginated Duet timelines and task lists are saved as `partial` snapshots. Partial observations never overwrite a fuller `branch` snapshot, and items absent from a filtered or paginated list are never removed from `catalog.json`.
 - Claude backups capture Duet channels, timelines, live message streams, threads (linking task threads via `taskId` in `.backup.json`), task boards and individual tasks, sessions, and scheduled triggers under `claude-raw/<org>/duet/`, keeping the top-level `claude-raw/<org>/` layout compatible with `claudecli backup`.
 - ChatGPT generation end records include the server conversation ID, request parent ID, and final message ID when the stream identifies them. They record `[DONE]`, the server completion event, and the reader outcome separately. `chatcli backup` can replay eligible completed follow-ups from the raw events.
-- ChatGPT observes conversation fetch responses and skips public share pages and recognized temporary chats. Claude also observes the conversation cache and retains binary conversation RPC responses. Capture excludes credential sources and can miss traffic if either app changes its routes, transport, or cache schema.
+- Gemini backups capture `MaZiqc` conversation lists, `hNvQHb` opened conversation snapshots (unwrapping the native turn array and marking paginated or incomplete histories as `partial`), and streamed replies from `StreamGenerate` and `geminiweb-pa.clients6.google.com/v1/processSession` WebChannel XHR streams (excluding `at=` XSRF tokens, query session IDs, and `ofs=0` attestation blobs). Multi-account sessions (`/app`, `/u/1/app`, …) are scoped by Google account ID and `authUser` so concurrent tabs never mix accounts.
+- ChatGPT observes conversation fetch responses and skips public share pages and recognized temporary chats. Claude also observes the conversation cache and retains binary conversation RPC responses. Capture excludes credential sources and can miss traffic if any app changes its routes, transport, or cache schema.
 - Attachments, artifacts, and tool results are retained as they appear in the observed data. Referenced binaries and separate project or artifact APIs are outside coverage. Each response is capped at 32 MiB, with a 1 MiB limit per SSE record. Interrupted or limited captures stay provisional.
 
 ## Commands
@@ -112,7 +114,7 @@ The extension is dependency-free Manifest V3 with no build step.
 - `manifest.json` declares permissions, browser shortcuts, and the toolbar action.
 - `icon.svg` is the icon source and Settings favicon. The manifest uses the PNG exports at 16, 32, 48, and 128 pixels.
 - `service-worker.js` injects the palette on demand and handles browser actions, logging, export, and the conversation backup queues and disk writes.
-- `chatgpt-capture.js` observes conversation, Dot, Duet, task, and account data (`fetch`, ChatGPT `WebSocket`, and Claude conversation IndexedDB) in the page's main world, stripping transport/API tokens before relay. `chatgpt-bridge.js` relays bounded fragments from the isolated world. The worker registers both scripts at document start for each enabled site.
+- `chatgpt-capture.js` observes conversation, Dot, Duet, task, and account data (`fetch`, ChatGPT `WebSocket`, Gemini `XMLHttpRequest` WebChannel streams, and Claude conversation IndexedDB) in the page's main world, stripping transport/API tokens before relay. `chatgpt-bridge.js` relays bounded fragments from the isolated world. The worker registers both scripts at document start for each enabled site.
 - `palette-core.js` contains shared logic for search and ranking, bookmarklets, GitHub URL mapping, account ID resolution, and backup snapshot/entity classification and promotion.
 - `content-script.js` is an idempotent injected palette UI and applies clipboard/download effects returned by the worker.
 - `settings.html` / `settings.js` provide both the toolbar popup and the full Settings tab. Directory selection and permission prompts use the tab.
@@ -135,7 +137,7 @@ Permissions are intentionally limited to the implemented features:
 - `tabs` and `tabGroups` — search and switch open tabs.
 - `storage` — title prefixes, pending action and conversation backup queues, recent logs, usage/frecency, and last-command state. Backup data uses local storage, never sync storage.
 - `unlimitedStorage` — queued backups can exceed the default 10 MB quota. It does not guarantee free disk space; write errors remain visible and queued data is retained.
-- `scripting` plus `http://*/*` / `https://*/*` host access — inject the palette, apply saved title prefixes, and register opt-in MAIN/isolated observers restricted to ChatGPT or Claude origins. No additional permissions were introduced for backups.
+- `scripting` plus `http://*/*` / `https://*/*` host access — inject the palette, apply saved title prefixes, and register opt-in MAIN/isolated observers restricted to ChatGPT, Claude, or Gemini origins. No additional permissions were introduced for backups.
 - `userScripts` — execute bookmarklet code in the page's main world.
 
 Keep the repo flat and dependency-free unless a feature clearly justifies another boundary.

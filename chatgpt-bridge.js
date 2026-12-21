@@ -1,8 +1,12 @@
 // @ts-check
 // Isolated-world relay. All page messages remain untrusted at the worker boundary.
 (() => {
-  const site = location.hostname === "chatgpt.com" ? "chatgpt" : "claude";
-  const key = site === "chatgpt" ? "__anandChatGPTBridge" : "__anandClaudeBridge";
+  const site = location.hostname === "chatgpt.com" ? "chatgpt"
+    : location.hostname === "gemini.google.com" ? "gemini"
+    : "claude";
+  const key = site === "chatgpt" ? "__anandChatGPTBridge"
+    : site === "gemini" ? "__anandGeminiBridge"
+    : "__anandClaudeBridge";
   if (globalThis[key]) return;
   globalThis[key] = true;
   const enabledKey = `${site}BackupEnabled`;

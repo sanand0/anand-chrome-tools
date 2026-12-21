@@ -16,7 +16,7 @@ import {
 const {
   aiChatTarget, bookmarkletCode, findBookmarklets, githubTarget, migrateBookmarkletUsage,
   parseCommandInput, recentUsageCounts, usageKey,
-  applyDotsMessage, applyDuetMessage, chatgptPromotion, chatgptSnapshot, claudeSnapshot,
+  applyDotsMessage, applyDuetMessage, chatgptPromotion, chatgptSnapshot, claudeSnapshot, geminiSnapshot,
   dotsRoomInfo, dotsSnapshot, entityPromotion, entitySnapshot, recognizableAccount,
 } = globalThis.AnandPaletteCore;
 
@@ -130,7 +130,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 chrome.runtime.onStartup.addListener(() => {
   void configureMeetCapture().then(checkpointMeetCaptions).catch(() => {});
   void ensureLogSyncAlarm();
-  for (const site of ["chatgpt", "claude"]) {
+  for (const site of ["chatgpt", "claude", "gemini"]) {
     void configureChatgptCapture(site).catch((error) => backupError(error, {}, site));
     void serialBackup(() => flushChatgptCaptures(true, site)).catch((error) => backupError(error, {}, site));
   }
@@ -139,7 +139,7 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   await ensureLogSyncAlarm();
   void configureMeetCapture({ inject: true }).then(checkpointMeetCaptions).catch(() => {});
-  for (const site of ["chatgpt", "claude"]) await configureChatgptCapture(site).catch((error) => backupError(error, {}, site));
+  for (const site of ["chatgpt", "claude", "gemini"]) await configureChatgptCapture(site).catch((error) => backupError(error, {}, site));
   if (reason !== "install") return;
   const missing = (await chrome.commands.getAll()).filter(({ shortcut }) => !shortcut);
   if (missing.length) {
@@ -161,7 +161,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       : type === "retry-meet-captions" ? checkpointMeetCaptions() : meetCaptionStatus();
     return reply(operation, sendResponse);
   }
-  const site = type.startsWith("claude-") || type.includes("-claude-") ? "claude" : "chatgpt";
+  const site = type.startsWith("claude-") || type.includes("-claude-") ? "claude"
+    : type.startsWith("gemini-") || type.includes("-gemini-") ? "gemini"
+    : "chatgpt";
   if (message?.type === `${site}-capture` || message?.type === `${site}-capture-error`) {
     if (!sender.tab?.id || sender.frameId !== 0 || !BACKUP_SITES[site].origins.some((origin) => sender.url?.startsWith(`${origin}/`))) return false;
     return reply(message.type === `${site}-capture`
@@ -723,6 +725,9 @@ const DOTS_DM_PATH = /^\/backend-api\/messaging\/dots\/([A-Za-z0-9_~.-]{1,160})\
 const DOTS_TBO_PATH = /^\/backend-api\/tbo(?:\/(?:primary|by-thread\/([0-9a-f-]{36})|([A-Za-z0-9_~.-]{6,160})(?:\/(threads|root-thread|messaging-room|activity\/header|activity\/topics(?:\/([A-Za-z0-9_~.-]{1,160})(?:\/(items(?:\/[A-Za-z0-9_~.-]{1,160}\/set-status)?|feedback|set-status))?)?|automations(?:\/(set_status|remove|[A-Za-z0-9_-]{4,128}))?))?))?$/i;
 const AUTOMATIONS_PATH = /^\/backend-api\/automations(?:\/(query|save|set_status|remove|([A-Za-z0-9_-]{4,128})(\/ws)?))?$/i;
 const CLAUDE_DUET_PATH = /^\/v1\/code\/(?:aibo\/(?:(project)|(request-cards:list)|channels\/(chan_[A-Za-z0-9_-]{8,96})\/(tasks|new-project-card:answer))|channels(?:\/(chan_[A-Za-z0-9_-]{8,96})(?:\/(timeline|artifacts|threads(?:\/(cmsg_[A-Za-z0-9_-]{8,96}))?|messages(?:\/(stream)|\/(cmsg_[A-Za-z0-9_-]{8,96})(?:\/actions\/[A-Za-z0-9_-]{1,96}\/press)?)?))?)?|sessions(?::(resolve)|\/(watch)|\/((?:cse|session)_[A-Za-z0-9_-]{8,96})(?:\/(events(?:\/stream)?))?)?|triggers(?:\/(trig_[A-Za-z0-9_-]{8,96})(?:\/(run))?)?)$/;
+const GEMINI_CONV_ID = /^c_[0-9a-f]{8,32}$/i;
+const GEMINI_BATCH_PATH = /^(?:\/u\/\d+)?\/_\/BardChatUi\/data\/batchexecute$/;
+const GEMINI_STREAM_PATH = /^(?:\/u\/\d+)?\/_\/BardChatUi\/data\/assistant\.lamda\.BardFrontendService\/StreamGenerate$/;
 const BACKUP_SITES = {
   chatgpt: {
     origins: ["https://chatgpt.com"],
@@ -737,6 +742,11 @@ const BACKUP_SITES = {
       CLAUDE_ACCOUNT_PATH.source.slice(1, -1),
       CLAUDE_DUET_PATH.source.slice(1, -1),
     ].join("|")})$`, "i"),
+  },
+  gemini: {
+    origins: ["https://gemini.google.com"],
+    snapshot: geminiSnapshot,
+    route: /^(?:\/local\/gemini-account|(?:\/u\/\d+)?\/_\/BardChatUi\/data\/(?:batchexecute|assistant\.lamda\.BardFrontendService\/StreamGenerate)|\/v1\/processSession)$/,
   },
 };
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -800,16 +810,19 @@ function hexToUuid(raw) {
 }
 
 function isAccountCapture(record, site) {
+  if (site === "gemini") return record.path === "/local/gemini-account" || (GEMINI_BATCH_PATH.test(record.path) && record.query?.rpcids === "o30O0e");
   return site === "claude" ? CLAUDE_ACCOUNT_PATH.test(record.path) : CHATGPT_ACCOUNT_PATH.test(record.path);
 }
 
 function isConversationCatalog(record, site) {
+  if (site === "gemini") return record.method === "POST" && GEMINI_BATCH_PATH.test(record.path) && record.query?.rpcids === "MaZiqc";
   return record.method === "GET" && (site === "claude"
     ? /^\/api\/organizations\/[0-9a-f-]{36}\/chat_conversations_v2$/i.test(record.path)
     : record.path === "/backend-api/conversations");
 }
 
 function isRenameRoute(record, site) {
+  if (site === "gemini") return false;
   return site === "claude"
     ? record.method === "PUT" && /\/chat_conversations\/[0-9a-f-]{36}$/i.test(record.path)
     : record.method === "POST" && /\/conversation\/id\/[0-9a-f-]{36}\/rename$/i.test(record.path);
@@ -821,6 +834,7 @@ function isRenameRequest(record, site) {
 }
 
 function isStreamCapture(record, site = "chatgpt") {
+  if (site === "gemini") return GEMINI_STREAM_PATH.test(record.path) || record.path === "/v1/processSession";
   if (site === "chatgpt") {
     return /^\/backend-api\/(?:(?:f\/)?conversation|messaging\/rooms\/[0-9a-f]{32}\/live)$/i.test(record.path);
   }
@@ -829,6 +843,10 @@ function isStreamCapture(record, site = "chatgpt") {
 
 function isSnapshotRequest(record, site = "chatgpt") {
   if (isConversationCatalog(record, site) || isAccountCapture(record, site)) return true;
+  if (site === "gemini") {
+    return record.method === "POST" && GEMINI_BATCH_PATH.test(record.path) &&
+      String(record.query?.rpcids || "").split(",").includes("hNvQHb");
+  }
   if (site === "claude") {
     if (record.method === "CACHE" || (record.method === "GET" && /\/chat_conversations\/[0-9a-f-]{36}$/i.test(record.path))) return true;
     return CLAUDE_DUET_PATH.test(record.path) && !isStreamCapture(record, site);
@@ -852,6 +870,15 @@ function validDotsRecord(dots, record) {
 
 function resolveAccountFromStore(site, record, store) {
   const raw = record?.account && typeof record.account === "object" ? record.account : {};
+  if (site === "gemini") {
+    const gaiaId = typeof raw.gaiaId === "string" && /^\d{10,30}$/.test(raw.gaiaId) ? raw.gaiaId : null;
+    const pathAuth = typeof record?.path === "string" ? record.path.match(/^\/u\/(\d{1,2})\//)?.[1] : null;
+    const authUser = (typeof raw.authUser === "string" && /^\d{1,2}$/.test(raw.authUser) ? raw.authUser : null) ?? pathAuth;
+    const known = (gaiaId && store?.byScope?.[gaiaId]) ||
+      (authUser !== null && store?.byScope?.[`u/${authUser}`]) ||
+      (gaiaId || authUser !== null ? {} : (store?.default || {}));
+    return recognizableAccount("gemini", { ...raw, ...(authUser !== null ? { authUser } : {}) }, known);
+  }
   const scopeId = site === "claude" ? (record?.organizationId || raw.organizationId) : raw.workspaceId;
   const known = (scopeId && store?.byScope?.[scopeId]) || store?.default || {};
   return recognizableAccount(site, raw, known);
@@ -867,6 +894,28 @@ async function mergeAccountStore(root, site, payload) {
   const rawAcct = payload?.account && typeof payload.account === "object" ? payload.account : {};
   const scopes = Array.isArray(payload?.scopes) ? payload.scopes : [];
   const now = Date.now();
+
+  if (site === "gemini") {
+    const gaiaId = typeof rawAcct.gaiaId === "string" && /^\d{10,30}$/.test(rawAcct.gaiaId) ? rawAcct.gaiaId : null;
+    const authUser = typeof rawAcct.authUser === "string" && /^\d{1,2}$/.test(rawAcct.authUser) ? rawAcct.authUser : null;
+    const known = (gaiaId && store.byScope[gaiaId]) || (authUser !== null && store.byScope[`u/${authUser}`]) || {};
+    const primary = recognizableAccount("gemini", rawAcct, known);
+    if (primary) {
+      if (!store.default || store.default.authUser === primary.authUser || store.default.gaiaId === primary.gaiaId) {
+        store.default = primary;
+      }
+      if (primary.gaiaId) store.byScope[primary.gaiaId] = primary;
+      if (primary.authUser !== undefined) store.byScope[`u/${primary.authUser}`] = primary;
+      store.byAccount[primary.id] = { ...primary, updatedAt: now };
+    }
+    if (JSON.stringify(store) !== before) {
+      await chrome.storage.local.set({ [key]: store });
+      if (root && Object.keys(store.byAccount).length > 0) {
+        await writeText(root, "accounts.json", JSON.stringify({ format: 1, site, accounts: store.byAccount, updatedAt: now }));
+      }
+    }
+    return store;
+  }
 
   for (const scope of scopes) {
     if (!scope || typeof scope !== "object") continue;
@@ -1541,17 +1590,25 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
         const catalog = previous ? JSON.parse(previous) : {};
         let changed = false;
         for (const entry of Array.isArray(entries) ? entries : []) {
-          const { id, updateTime, title } = entry || {};
-          if (typeof id !== "string" || !UUID.test(id) || !Number.isFinite(updateTime)) continue;
+          const { id, updateTime, title, authUser, lastResponseId } = entry || {};
+          const validId = site === "gemini" ? GEMINI_CONV_ID.test(id || "") : UUID.test(id || "");
+          if (typeof id !== "string" || !validId || !Number.isFinite(updateTime)) continue;
           const old = catalog[id];
           const oldTime = typeof old === "number" ? old : old?.updateTime ?? -Infinity;
           if (site === "claude" && (typeof title !== "string" || !title.trim())) continue;
           const nextTitle = typeof title === "string" ? title : old?.title ?? null;
           const nextAccount = accountId || (typeof old === "object" ? old?.accountId : null) || null;
-          const sameEntry = typeof old === "object" && old !== null &&
-            updateTime === old.updateTime && nextTitle === old.title && (nextAccount || undefined) === old.accountId;
-          if (updateTime < oldTime || sameEntry) continue;
-          catalog[id] = { updateTime, title: nextTitle, ...(nextAccount ? { accountId: nextAccount } : {}) };
+          const nextAuthUser = site === "gemini" ? (authUser ?? (typeof old === "object" ? old?.authUser : null) ?? null) : null;
+          const nextLastResp = site === "gemini" ? (lastResponseId ?? (typeof old === "object" ? old?.lastResponseId : null) ?? null) : null;
+          const nextEntry = {
+            updateTime,
+            title: nextTitle,
+            ...(nextAccount ? { accountId: nextAccount } : {}),
+            ...(nextAuthUser !== null ? { authUser: nextAuthUser } : {}),
+            ...(nextLastResp ? { lastResponseId: nextLastResp } : {}),
+          };
+          if (updateTime < oldTime || JSON.stringify(nextEntry) === JSON.stringify(old)) continue;
+          catalog[id] = nextEntry;
           changed = true;
         }
         if (changed) await writeText(targetRoot, "catalog.json", JSON.stringify(catalog));
@@ -1617,6 +1674,7 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
       let value;
       try { value = JSON.parse(raw); } catch { snapshotIssue = "Malformed JSON response"; }
       const id = dots ? dots.slice(1, 6).join("-").toLowerCase() :
+        site === "gemini" ? (first.request?.conversationId || first.pageConversationId) :
         site === "claude" ? first.path.split("/").at(-1) : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1];
       if (dots) {
         if (!dots[6]) {
@@ -1631,9 +1689,20 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
         if (value) raw = JSON.stringify(value);
         else snapshotIssue ||= room ? "Unrecognized Dots message history" : "Dots speaker metadata missing; reload the Dot";
       }
-      const info = BACKUP_SITES[site].snapshot(value, id, !dots && first.path.endsWith("/messages"), first.cache);
+      const paginated = site === "gemini" ? Boolean(first.request?.hasCursor) : (!dots && first.path.endsWith("/messages"));
+      const info = BACKUP_SITES[site].snapshot(value, id, paginated, first.cache);
       if (info) {
-        await saveChatgptSnapshot(await getScopedRoot(), raw, info, captureMeta, site);
+        const geminiAuth = site === "gemini" ? (accountInfo?.authUser ?? first.path.match(/^\/u\/(\d{1,2})\//)?.[1] ?? "0") : null;
+        const geminiUrl = site === "gemini" && typeof id === "string"
+          ? `https://gemini.google.com/${geminiAuth && geminiAuth !== "0" ? `u/${geminiAuth}/` : ""}app/${id.replace(/^c_/i, "")}`
+          : null;
+        await saveChatgptSnapshot(await getScopedRoot(), raw, info, captureMeta, site, site === "gemini" ? {
+          extraMeta: {
+            ...(geminiAuth !== null ? { authUser: geminiAuth } : {}),
+            ...(geminiUrl ? { url: geminiUrl } : {}),
+            ...(first.request ? { request: first.request } : {}),
+          },
+        } : {});
         snapshot = true;
       } else snapshotIssue ||= "Unrecognized snapshot shape, temporary chat or mismatched native ID";
     }
@@ -1662,14 +1731,17 @@ async function flushChatgptCaptures(includeUnfinished = false, site = "chatgpt")
       }
       if (!isCustomEntity || failedSnapshot) {
         const duetChan = site === "claude" ? first.path.match(/\/channels\/(chan_[A-Za-z0-9_-]{8,96})/)?.[1] : null;
-        const id = duetChan || (site === "claude"
-          ? first.path.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi)?.at(-1) || first.pageConversationId
-          : (dots ? dots.slice(1, 6).join("-").toLowerCase() : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1]) || first.pageConversationId);
+        const id = duetChan || (site === "gemini"
+          ? (first.request?.conversationId || end?.streamConversationId || first.pageConversationId)
+          : site === "claude"
+            ? first.path.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi)?.at(-1) || first.pageConversationId
+            : (dots ? dots.slice(1, 6).join("-").toLowerCase() : first.path.match(/\/([0-9a-f-]{36})(?:\/|$)/i)?.[1]) || first.pageConversationId);
+        const validStateId = site === "gemini" ? GEMINI_CONV_ID.test(id || "") : UUID.test(id || "");
         if (duetChan) {
           const stateKey = `claude-state:${effectiveOrgId ? `${effectiveOrgId}:` : ""}duet-channel:${duetChan}`;
           const { [stateKey]: state = {} } = await chrome.storage.local.get(stateKey);
           await chrome.storage.local.set({ [stateKey]: { ...state, lastEventAt: first.receivedAt, provisional: failedSnapshot || !state.hash || Boolean(state.provisional) } });
-        } else if (UUID.test(id || "") && (site !== "claude" || effectiveOrgId) && !isRenameRequest(first, site) && !(dots && (dots[6] === "ws" || dots[6] === "messages" && first.method === "POST"))) {
+        } else if (validStateId && (site !== "claude" || effectiveOrgId) && !isRenameRequest(first, site) && !(dots && (dots[6] === "ws" || dots[6] === "messages" && first.method === "POST"))) {
           const stateKey = `${site}-state:${effectiveOrgId ? `${effectiveOrgId}:` : ""}${id}`;
           const { [stateKey]: state = {} } = await chrome.storage.local.get(stateKey);
           await chrome.storage.local.set({ [stateKey]: { ...state, lastEventAt: first.receivedAt, provisional: true } });
@@ -1694,7 +1766,7 @@ async function snapshotHash(raw) {
 
 async function saveChatgptSnapshot(root, raw, info, capture, site = "chatgpt", options = {}) {
   const classify = options.classify || ((current, expectedId, meta) => BACKUP_SITES[site].snapshot(
-    current, expectedId, meta?.path?.endsWith("/messages") && !DOTS_ROOM_PATH.test(meta.path), meta?.cache,
+    current, expectedId, site === "gemini" ? Boolean(meta?.request?.hasCursor) : (meta?.path?.endsWith("/messages") && !DOTS_ROOM_PATH.test(meta.path)), meta?.cache,
   ));
   const promote = options.promote || chatgptPromotion;
   const hash = await snapshotHash(raw);

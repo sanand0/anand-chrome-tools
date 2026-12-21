@@ -2,8 +2,12 @@
 // Packaged MAIN-world observer. It never initiates, retries, blocks or alters a request.
 (() => {
   "use strict";
-  const SITE = location.hostname === "chatgpt.com" ? "chatgpt" : "claude";
-  const KEY = SITE === "chatgpt" ? "__anandChatGPTCapture" : "__anandClaudeCapture";
+  const SITE = location.hostname === "chatgpt.com" ? "chatgpt"
+    : location.hostname === "gemini.google.com" ? "gemini"
+    : "claude";
+  const KEY = SITE === "chatgpt" ? "__anandChatGPTCapture"
+    : SITE === "gemini" ? "__anandGeminiCapture"
+    : "__anandClaudeCapture";
   if (globalThis[KEY]) return;
   const CHANNEL = `anand-${SITE}-backup-v1`;
   const MAX_BYTES = 32 * 1024 * 1024;
@@ -18,6 +22,10 @@
   const AUTOMATIONS_PATH = /^\/backend-api\/automations(?:\/(?:query|save|set_status|remove|[A-Za-z0-9_-]{4,128}))?$/i;
   const CLAUDE_ACCOUNT_PATH = /^\/(?:edge-api\/bootstrap\/[0-9a-f-]{36}\/app_start|api\/bootstrap|api\/auth\/current_account)$/i;
   const CLAUDE_DUET_PATH = /^\/v1\/code\/(?:aibo\/(?:project|request-cards:list|channels\/chan_[A-Za-z0-9_-]{8,96}\/(?:tasks|new-project-card:answer))|channels(?:\/chan_[A-Za-z0-9_-]{8,96}(?:\/(?:timeline|artifacts|threads(?:\/cmsg_[A-Za-z0-9_-]{8,96})?|messages(?:\/stream|\/cmsg_[A-Za-z0-9_-]{8,96}(?:\/actions\/[A-Za-z0-9_-]{1,96}\/press)?)?))?)?|sessions(?::resolve|\/watch|\/(?:cse|session)_[A-Za-z0-9_-]{8,96}(?:\/events(?:\/stream)?)?)?|triggers(?:\/trig_[A-Za-z0-9_-]{8,96}(?:\/run)?)?)$/;
+  const GEMINI_CONV_ID = /^c_[0-9a-f]{8,32}$/i;
+  const GEMINI_BATCH_PATH = /^(?:\/u\/\d+)?\/_\/BardChatUi\/data\/batchexecute$/;
+  const GEMINI_STREAM_PATH = /^(?:\/u\/\d+)?\/_\/BardChatUi\/data\/assistant\.lamda\.BardFrontendService\/StreamGenerate$/;
+  const GEMINI_CAPTURE_RPCS = new Set(["MaZiqc", "hNvQHb", "o30O0e", "GzXR5e", "c8a17d", "aW0G9d", "Zy5M6c"]);
   const SECRET_KEY_RE = /^(?:magic_link(?:_url|_id|_token)?|invited_by(?:_account_user_id)?|resume_token|api_token(?:_hint)?|access_token|refresh_token|session_token|client_secret|authorization_connector_id|download_url|signed_url)$/i;
   const SECRET_JSON_HINT = /"(?:magic_link|invited_by|resume_token|api_token|access_token|refresh_token|session_token|client_secret|authorization_connector_id|download_url|signed_url)|X-Amz-Signature/i;
   const isUUID = (value) => typeof value === "string" && UUID.test(value);
@@ -40,7 +48,9 @@
 
   const accountState = SITE === "chatgpt"
     ? { email: null, name: null, username: null, userId: null, workspaceId: null }
-    : { email: null, name: null, accountUuid: null, taggedId: null, organizationId: null };
+    : SITE === "gemini"
+      ? { email: null, name: null, gaiaId: null, authUser: null, workspaceName: null }
+      : { email: null, name: null, accountUuid: null, taggedId: null, organizationId: null };
   const scopeMap = new Map();
   let lastEmittedAccount = "";
 
@@ -52,7 +62,18 @@
       } else window.postMessage({ channel: CHANNEL, record }, location.origin);
     } catch { console.warn(`Anand ${SITE} backup relay unavailable; reload this tab.`); }
   };
-  const conversationId = () => location.pathname.match(SITE === "chatgpt" ? /\/c\/([0-9a-f-]{36})(?:\/|$)/i : /\/chat\/([0-9a-f-]{36})(?:\/|$)/i)?.[1] ?? null;
+  const geminiAuthUser = (urlPath = "") =>
+    urlPath.match(/^\/u\/(\d{1,2})\//)?.[1] ??
+    location.pathname.match(/^\/u\/(\d{1,2})\//)?.[1] ??
+    (typeof globalThis.WIZ_global_data?.eptZe === "string" ? globalThis.WIZ_global_data.eptZe.match(/^\/u\/(\d{1,2})\//)?.[1] : null) ??
+    "0";
+  const conversationId = () => {
+    if (SITE === "gemini") {
+      const hex = location.pathname.match(/^\/(?:u\/\d+\/)?app\/([0-9a-f]{8,32})(?:\/|$)/i)?.[1];
+      return hex ? `c_${hex.toLowerCase()}` : null;
+    }
+    return location.pathname.match(SITE === "chatgpt" ? /\/c\/([0-9a-f-]{36})(?:\/|$)/i : /\/chat\/([0-9a-f-]{36})(?:\/|$)/i)?.[1] ?? null;
+  };
 
   function headerValue(headers, target) {
     if (!headers) return null;
@@ -151,8 +172,91 @@
     }
   }
 
+  function parseGoogleBatchExecute(text) {
+    const frames = [];
+    const stripped = String(text || "").replace(/^\)\]\}'\r?\n/, "");
+    for (const line of stripped.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || /^\d+$/.test(trimmed)) continue;
+      let parsed;
+      try { parsed = JSON.parse(trimmed); } catch { continue; }
+      if (!Array.isArray(parsed)) continue;
+      for (const item of parsed) {
+        if (Array.isArray(item) && item[0] === "wrb.fr") {
+          frames.push({ rpcId: typeof item[1] === "string" ? item[1] : null, payloadStr: typeof item[2] === "string" ? item[2] : null });
+        }
+      }
+    }
+    return frames;
+  }
+
+  function parseGeminiBatchRequest(body) {
+    if (typeof body !== "string" || !body) return [];
+    try {
+      const params = new URLSearchParams(body);
+      const rawReq = params.get("f.req");
+      if (!rawReq) return [];
+      const outer = JSON.parse(rawReq);
+      const list = Array.isArray(outer?.[0]) ? outer[0] : [];
+      return list.flatMap((entry) => {
+        if (!Array.isArray(entry) || typeof entry[0] !== "string") return [];
+        let args = null;
+        if (typeof entry[1] === "string") {
+          try { args = JSON.parse(entry[1]); } catch { /* Ignore non-JSON RPC args. */ }
+        }
+        return [{ rpcId: entry[0], args }];
+      });
+    } catch { return []; }
+  }
+
+  function absorbGeminiProfile(payload) {
+    if (!Array.isArray(payload)) return;
+    const person = payload?.[0]?.[0]?.[2];
+    if (!Array.isArray(person)) return;
+    if (typeof person[0] === "string" && /^\d{10,30}$/.test(person[0])) accountState.gaiaId = person[0];
+    const name = cleanStr(person[2]?.[0]?.[1]);
+    if (name) accountState.name = name;
+    const findEmail = (value, depth = 0) => {
+      if (depth > 8 || value === null || value === undefined) return null;
+      if (typeof value === "string") return cleanEmail(value);
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const found = findEmail(item, depth + 1);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    const email = findEmail(person);
+    if (email) accountState.email = email;
+  }
+
   function seedAccountState() {
     try {
+      if (SITE === "gemini") {
+        accountState.authUser = geminiAuthUser();
+        const wiz = globalThis.WIZ_global_data;
+        if (wiz && typeof wiz === "object") {
+          const email = cleanEmail(wiz.oPEP7c);
+          if (email) accountState.email = email;
+          if (typeof wiz.S06Grb === "string" && /^\d{10,30}$/.test(wiz.S06Grb)) accountState.gaiaId = wiz.S06Grb;
+        }
+        if (typeof document === "object" && typeof document?.querySelector === "function") {
+          const acctEl = document.querySelector('a[aria-label*="Google Account"], button[aria-label*="Google Account"]');
+          const label = acctEl?.getAttribute?.("aria-label") || "";
+          const emailMatch = label.match(/\(([^\s@()]+@[^\s@()]+\.[^\s@()]+)\)/);
+          if (emailMatch) {
+            const email = cleanEmail(emailMatch[1]);
+            if (email) accountState.email ??= email;
+          }
+          const nameMatch = label.match(/Google Account:\s*([^\n(]+)/i);
+          if (nameMatch) {
+            const name = cleanStr(nameMatch[1]);
+            if (name) accountState.name ??= name;
+          }
+        }
+        return;
+      }
       if (SITE === "chatgpt") {
         const loader = globalThis.__reactRouterContext?.state?.loaderData;
         if (loader && typeof loader === "object") {
@@ -202,6 +306,19 @@
   }
 
   function snapshotAccountForRequest(input, init, urlPath = "") {
+    if (SITE === "gemini") {
+      if (!accountState.email || !accountState.gaiaId) seedAccountState();
+      const authUser = geminiAuthUser(urlPath);
+      accountState.authUser = authUser;
+      const out = {
+        ...(accountState.email && { email: accountState.email }),
+        ...(accountState.name && { name: accountState.name }),
+        ...(accountState.gaiaId && { gaiaId: accountState.gaiaId }),
+        authUser,
+        ...(accountState.workspaceName && { workspaceName: accountState.workspaceName }),
+      };
+      return out;
+    }
     if (SITE === "chatgpt") {
       const headerWs = headerValue(init?.headers ?? (input instanceof Request ? input.headers : input?.headers), "chatgpt-account-id");
       const workspaceId = isUUID(headerWs) ? headerWs : accountState.workspaceId;
@@ -375,6 +492,89 @@
     const method = String(init?.method ?? (input instanceof Request ? input.method : input?.method) ?? "GET").toUpperCase();
     if (!["GET", "POST", "PATCH", "DELETE", "PUT"].includes(method)) return null;
 
+    if (SITE === "gemini") {
+      if (method !== "POST") return null;
+      const isBatch = GEMINI_BATCH_PATH.test(path);
+      const isStream = GEMINI_STREAM_PATH.test(path);
+      if (!isBatch && !isStream) return null;
+      const account = snapshotAccountForRequest(input, init, path);
+      const body = init?.body;
+      if (isStream) {
+        let request = null;
+        let requestBodyUnavailable = false;
+        if (typeof body === "string" && body.length <= CHUNK) {
+          try {
+            const params = new URLSearchParams(body);
+            const rawReq = params.get("f.req");
+            if (rawReq) {
+              const outer = JSON.parse(rawReq);
+              const inner = typeof outer?.[1] === "string" ? JSON.parse(outer[1]) : null;
+              const prompt = Array.isArray(inner?.[0]) && typeof inner[0][0] === "string" ? inner[0][0] : null;
+              const conv = Array.isArray(inner?.[2]) && typeof inner[2][0] === "string" && GEMINI_CONV_ID.test(inner[2][0]) ? inner[2][0] : null;
+              request = { ...(prompt !== null && { prompt }), ...(conv && { conversationId: conv }) };
+            }
+          } catch { requestBodyUnavailable = true; }
+        } else requestBodyUnavailable = body != null || input instanceof Request;
+        return {
+          path,
+          query: {},
+          queryKeys: [...url.searchParams.keys()].filter((k) => !/^(?:at|key|f\.sid|gsessionid|SID)$/i.test(k)),
+          method,
+          request,
+          requestBodyUnavailable,
+          pageConversationId: conversationId(),
+          ...(account && { account }),
+        };
+      }
+      const rpcids = (url.searchParams.get("rpcids") || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const matched = rpcids.filter((id) => GEMINI_CAPTURE_RPCS.has(id));
+      if (!matched.length) return null;
+      const parsedCalls = typeof body === "string" && body.length <= CHUNK ? parseGeminiBatchRequest(body) : [];
+      const hnvCall = parsedCalls.find((c) => c.rpcId === "hNvQHb");
+      const maziqcCall = parsedCalls.find((c) => c.rpcId === "MaZiqc");
+      const mutCall = parsedCalls.find((c) => ["GzXR5e", "c8a17d", "aW0G9d", "Zy5M6c"].includes(c.rpcId));
+      const isAccount = matched.length === 1 && matched[0] === "o30O0e";
+      const isCatalog = matched.length === 1 && matched[0] === "MaZiqc";
+      const isSnapshot = matched.includes("hNvQHb");
+      let request = null;
+      if (hnvCall && Array.isArray(hnvCall.args)) {
+        const convId = typeof hnvCall.args[0] === "string" && GEMINI_CONV_ID.test(hnvCall.args[0]) ? hnvCall.args[0] : null;
+        request = {
+          rpcId: "hNvQHb",
+          ...(convId && { conversationId: convId }),
+          ...(typeof hnvCall.args[1] === "number" && { pageSize: hnvCall.args[1] }),
+          hasCursor: Boolean(hnvCall.args[2]),
+        };
+      } else if (maziqcCall && Array.isArray(maziqcCall.args)) {
+        request = {
+          rpcId: "MaZiqc",
+          ...(typeof maziqcCall.args[0] === "number" && { pageSize: maziqcCall.args[0] }),
+          hasCursor: Boolean(maziqcCall.args[1]),
+        };
+      } else if (mutCall && Array.isArray(mutCall.args)) {
+        const convId = mutCall.args.find((a) => typeof a === "string" && GEMINI_CONV_ID.test(a)) ?? null;
+        const title = mutCall.args.find((a) => typeof a === "string" && a !== convId && a.length <= 200) ?? null;
+        request = { rpcId: mutCall.rpcId, ...(convId && { conversationId: convId }), ...(title && { title }) };
+      }
+      const sourcePath = url.searchParams.get("source-path");
+      return {
+        path,
+        ...(isAccount && { accountMeta: true }),
+        ...(isCatalog && { catalog: true }),
+        ...(isSnapshot && { geminiSnapshot: true }),
+        query: {
+          rpcids: matched.join(","),
+          ...(sourcePath && sourcePath.length <= 160 ? { "source-path": sourcePath } : {}),
+        },
+        queryKeys: [...url.searchParams.keys()].filter((k) => !/^(?:at|key|f\.sid|gsessionid|SID)$/i.test(k)),
+        method,
+        request,
+        requestBodyUnavailable: !parsedCalls.length && (body != null || input instanceof Request),
+        pageConversationId: conversationId(),
+        ...(account && { account }),
+      };
+    }
+
     const accountMeta = SITE === "chatgpt" ? CHATGPT_ACCOUNT_PATH.test(path) : CLAUDE_ACCOUNT_PATH.test(path);
     if (accountMeta && method !== "GET") return null;
 
@@ -463,6 +663,7 @@
     delete cleanInfo.accountMeta;
     delete cleanInfo.dotsRoomProjection;
     delete cleanInfo.sanitizeJson;
+    delete cleanInfo.geminiSnapshot;
     const emit = (record) => {
       if (!enabled) return;
       if (index > 4000 && record.kind === "chunk") {
@@ -474,6 +675,7 @@
       }
       post({
         captureId, index: index++, path: info.path, method: info.method, startedAt, pageConversationId: conversationId(),
+        ...(SITE === "gemini" && info.query?.rpcids ? { query: { rpcids: info.query.rpcids } } : {}),
         ...(info.account && { account: info.account }),
         ...(SITE === "claude" ? { organizationId: info.organizationId ?? organizationId } : {}),
         ...record,
@@ -521,7 +723,7 @@
     };
   }
 
-  async function observe(response, { accountMeta, catalog, dotsRoomProjection, sanitizeJson, path, method }, emit, generation) {
+  async function observe(response, { accountMeta, catalog, dotsRoomProjection, sanitizeJson, geminiSnapshot, path, method }, emit, generation) {
     let reader;
     let buffer = "";
     let timer;
@@ -582,8 +784,16 @@
         if (accountMeta) {
           jsonBody += text;
           if (final) {
-            const body = JSON.parse(jsonBody);
-            absorbAccountData(body, path);
+            if (SITE === "gemini") {
+              for (const frame of parseGoogleBatchExecute(jsonBody)) {
+                if (frame.rpcId === "o30O0e" && frame.payloadStr) {
+                  try { absorbGeminiProfile(JSON.parse(frame.payloadStr)); } catch { /* Ignore malformed profile frame. */ }
+                }
+              }
+            } else {
+              const body = JSON.parse(jsonBody);
+              absorbAccountData(body, path);
+            }
             const payload = buildAccountPayload() || { account: null, scopes: [] };
             lastEmittedAccount = JSON.stringify(payload);
             append(lastEmittedAccount);
@@ -617,6 +827,31 @@
         if (catalog) {
           jsonBody += text;
           if (final) {
+            if (SITE === "gemini") {
+              const authUser = geminiAuthUser(path);
+              const out = [];
+              for (const frame of parseGoogleBatchExecute(jsonBody)) {
+                if (frame.rpcId !== "MaZiqc" || !frame.payloadStr) continue;
+                const payload = JSON.parse(frame.payloadStr);
+                const lists = [payload?.[2], payload?.[3]].filter(Array.isArray);
+                for (const list of lists) {
+                  for (const item of list) {
+                    if (!Array.isArray(item)) continue;
+                    const id = typeof item[0] === "string" && GEMINI_CONV_ID.test(item[0]) ? item[0] : null;
+                    const title = typeof item[1] === "string" ? item[1] : null;
+                    const ts = Array.isArray(item[5]) && Number.isFinite(item[5][0])
+                      ? item[5][0] * 1000 + Math.floor((Number.isFinite(item[5][1]) ? item[5][1] : 0) / 1e6)
+                      : null;
+                    const lastResponseId = typeof item[21] === "string" && /^rc_[0-9a-f]{8,32}$/i.test(item[21]) ? item[21] : null;
+                    if (id && ts !== null) {
+                      out.push({ id, updateTime: ts, title, authUser, ...(lastResponseId ? { lastResponseId } : {}) });
+                    }
+                  }
+                }
+              }
+              append(JSON.stringify(out));
+              return;
+            }
             const body = JSON.parse(jsonBody);
             const items = SITE === "claude" ? body.data : body.items;
             if (!Array.isArray(items)) throw new Error("Invalid conversation list");
@@ -629,6 +864,19 @@
                 (SITE !== "claude" || (typeof title === "string" && title.trim()))
                 ? [{ id, updateTime, title: typeof title === "string" ? title : null }] : [];
             })));
+          }
+          return;
+        }
+        if (geminiSnapshot) {
+          jsonBody += text;
+          if (final) {
+            if (!response.ok) {
+              if (!SECRET_JSON_HINT.test(jsonBody)) append(jsonBody);
+              return;
+            }
+            const frame = parseGoogleBatchExecute(jsonBody).find((f) => f.rpcId === "hNvQHb" && typeof f.payloadStr === "string");
+            if (!frame) throw new Error("Missing Gemini hNvQHb snapshot frame");
+            append(frame.payloadStr);
           }
           return;
         }
@@ -812,6 +1060,153 @@
     });
     globalThis.WebSocket = WrappedWebSocket;
     restores.push(() => { if (globalThis.WebSocket === WrappedWebSocket) globalThis.WebSocket = OriginalWebSocket; });
+  }
+
+  // Passively observe Gemini WebChannel XHR streams (geminiweb-pa.clients6.google.com/v1/processSession).
+  // Never alter, delay, or persist query credentials (gsessionid, SID, key, $httpHeaders) or WAA attestation (ofs=0).
+  if (SITE === "gemini" && typeof globalThis.XMLHttpRequest === "function") {
+    const proto = globalThis.XMLHttpRequest.prototype;
+    const origOpen = proto.open;
+    const origSend = proto.send;
+    const metaMap = new WeakMap();
+    const isKeepaliveChunk = (chunk) => {
+      const stripped = chunk.replace(/\b\d+\r?\n/g, "").trim();
+      if (!stripped) return true;
+      return /^(?:\[\[\d+,\["(?:noop|CgA=)"\]\]\])+$/i.test(stripped);
+    };
+    const extractConvFromChunk = (chunk) => {
+      for (const m of chunk.matchAll(/\["([A-Za-z0-9+/=]{16,})"\]/g)) {
+        try {
+          const decoded = atob(m[1]);
+          const cid = decoded.match(/c_[0-9a-f]{8,32}/i)?.[0];
+          if (cid) return cid.toLowerCase();
+        } catch { /* Ignore non-base64 frames. */ }
+      }
+      return null;
+    };
+    const observedOpen = function (method, url, ...rest) {
+      try {
+        if (enabled && !location.pathname.startsWith("/share/")) {
+          const parsed = new URL(String(url ?? ""), location.href);
+          const m = String(method ?? "GET").toUpperCase();
+          if (parsed.origin === "https://geminiweb-pa.clients6.google.com" && parsed.pathname === "/v1/processSession" && (m === "GET" || m === "POST")) {
+            metaMap.set(this, { method: m, path: "/v1/processSession" });
+          } else if (parsed.origin === location.origin && GEMINI_STREAM_PATH.test(parsed.pathname) && m === "POST") {
+            metaMap.set(this, { method: m, path: parsed.pathname });
+          }
+        }
+      } catch { /* Never alter XHR.open. */ }
+      return Reflect.apply(origOpen, this, [method, url, ...rest]);
+    };
+    const observedSend = function (body) {
+      try {
+        const meta = enabled ? metaMap.get(this) : null;
+        if (meta) {
+          if (meta.path === "/v1/processSession" && meta.method === "POST") {
+            if (typeof body === "string" && body.length <= CHUNK) {
+              const params = new URLSearchParams(body);
+              const ofs = Number(params.get("ofs"));
+              const data = params.get("req0___data__");
+              // Skip count=0 handshake and ofs=0 attestation payload; capture prompt frames (ofs >= 1).
+              if (Number.isInteger(ofs) && ofs >= 1 && data && data.length <= CHUNK) {
+                const account = snapshotAccountForRequest(null, null);
+                const emit = begin({
+                  path: meta.path, method: "POST", query: {}, queryKeys: [],
+                  request: { ofs, data },
+                  pageConversationId: conversationId(),
+                  ...(account && { account }),
+                });
+                let done = false;
+                const finish = (complete, reason = "") => {
+                  if (done || !enabled) return;
+                  done = true;
+                  emit({ kind: "headers", status: this.status || 0, contentType: this.getResponseHeader("content-type") || "" });
+                  emit({ kind: "end", complete, reason, bytesRead: 0, finishedAt: Date.now() });
+                };
+                this.addEventListener("load", () => finish(this.status >= 200 && this.status < 300, this.status >= 200 && this.status < 300 ? "" : `HTTP ${this.status}`), { once: true });
+                this.addEventListener("error", () => finish(false, "XHR error"), { once: true });
+                this.addEventListener("abort", () => finish(false, "XHR aborted"), { once: true });
+                this.addEventListener("timeout", () => finish(false, "XHR timeout"), { once: true });
+                this.addEventListener("loadend", () => finish(this.status >= 200 && this.status < 300, this.status >= 200 && this.status < 300 ? "" : `HTTP ${this.status || 0}`), { once: true });
+                this.addEventListener("readystatechange", () => {
+                  if (this.readyState === 4) finish(this.status >= 200 && this.status < 300, this.status >= 200 && this.status < 300 ? "" : `HTTP ${this.status || 0}`);
+                });
+              }
+            }
+          } else {
+            let offset = 0;
+            let bytes = 0;
+            let emit = null;
+            let headersSent = false;
+            let detectedConvId = conversationId();
+            let capped = false;
+            const ensureEmit = () => {
+              if (emit) return emit;
+              const account = snapshotAccountForRequest(null, null);
+              emit = begin({
+                path: meta.path, method: meta.method, query: {}, queryKeys: [],
+                pageConversationId: detectedConvId || conversationId(),
+                ...(account && { account }),
+              });
+              return emit;
+            };
+            const sendHeaders = () => {
+              if (headersSent || !emit) return;
+              headersSent = true;
+              emit({ kind: "headers", status: this.status || 200, contentType: this.getResponseHeader("content-type") || "text/plain" });
+            };
+            const drain = () => {
+              if (!enabled || capped) return;
+              let text = "";
+              try { text = typeof this.responseText === "string" ? this.responseText : ""; } catch { return; }
+              if (text.length <= offset) return;
+              const delta = text.slice(offset);
+              offset = text.length;
+              if (meta.path === "/v1/processSession" && isKeepaliveChunk(delta)) return;
+              if (!detectedConvId) detectedConvId = extractConvFromChunk(delta) || conversationId();
+              const e = ensureEmit();
+              sendHeaders();
+              const deltaBytes = new TextEncoder().encode(delta).byteLength;
+              if (bytes + deltaBytes > MAX_BYTES) {
+                capped = true;
+                e({ kind: "end", complete: false, reason: "Response exceeded 32 MiB capture limit", bytesRead: bytes, finishedAt: Date.now(), ...(detectedConvId && { streamConversationId: detectedConvId }) });
+                return;
+              }
+              bytes += deltaBytes;
+              for (let i = 0; enabled && i < delta.length; i += CHUNK) {
+                e({ kind: "chunk", text: delta.slice(i, i + CHUNK) });
+              }
+            };
+            let done = false;
+            const finish = (complete, reason = "") => {
+              if (done || !enabled || capped) return;
+              done = true;
+              drain();
+              if (!emit) {
+                if (complete && this.status >= 200 && this.status < 300) return; // Idle WebChannel poll with no data.
+                ensureEmit();
+              }
+              sendHeaders();
+              emit({ kind: "end", complete, reason, bytesRead: bytes, finishedAt: Date.now(), ...(detectedConvId && { streamConversationId: detectedConvId }) });
+            };
+            this.addEventListener("progress", drain);
+            this.addEventListener("readystatechange", () => { if (this.readyState >= 3) drain(); });
+            this.addEventListener("load", () => finish(this.status >= 200 && this.status < 300, this.status >= 200 && this.status < 300 ? "" : `HTTP ${this.status}`), { once: true });
+            this.addEventListener("error", () => finish(false, "XHR error"), { once: true });
+            this.addEventListener("abort", () => finish(false, "XHR aborted"), { once: true });
+            this.addEventListener("timeout", () => finish(false, "XHR timeout"), { once: true });
+            this.addEventListener("loadend", () => finish(this.status >= 200 && this.status < 300, this.status >= 200 && this.status < 300 ? "" : `HTTP ${this.status || 0}`), { once: true });
+          }
+        }
+      } catch { /* Capture failures never escape into the page. */ }
+      return Reflect.apply(origSend, this, [body]);
+    };
+    proto.open = observedOpen;
+    proto.send = observedSend;
+    restores.push(() => {
+      if (proto.open === observedOpen) proto.open = origOpen;
+      if (proto.send === observedSend) proto.send = origSend;
+    });
   }
 
   const stop = (event) => {
