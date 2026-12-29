@@ -123,6 +123,27 @@ If it needs changes, feel free to modify `~/code/scripts/chatcli` minimally to a
 
 <!-- codex resume 01a23e1c-f608-7d40-8838-529f53192f89 -->
 
+## Similar to the "Toggle Github" command, add and test a, 02 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6-luna --config model_reasoning_effort=high
+-->
+
+Similar to the "Toggle Github" command, add and test a "Toggle AI Chat" command.
+
+This would toggle between
+
+https://chatgpt.com/c/6b0d0259-1e90-83ec-9fcb-fd0b627992fa
+https://plutonium.tail87dc61.ts.net:8443/chats/#/c/6b0d0259-1e90-83ec-9fcb-fd0b627992fa
+
+... and between
+
+https://claude.ai/chat/fb766215-74b4-40d0-b258-a318d7d0ea2e
+https://plutonium.tail87dc61.ts.net:8443/chats/#/c/fb766215-74b4-40d0-b258-a318d7d0ea2e
+
+<!-- codex resume 01a23530-ef4a-79c0-bac3-93009d4083d0 # synced 2026-12-02T05:19:56.070Z -->
+
 ## Add Toggle AI Chat Command, 02 Dec 2026
 
 <!--
@@ -136,6 +157,28 @@ This would toggle between: https://chatgpt.com/c/* and https://plutonium.tail87d
 ... and between https://claude.ai/chat/* and https://plutonium.tail87dc61.ts.net:8443/chats/#/c/*
 
 <!-- codex resume 01a23536-658b-7fe1-8155-d26fdeb25501 -->
+
+## Since we back up my ChatGPT and Claude conversations at, 01 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+Since we back up my ChatGPT and Claude conversations at `~/Documents/{chatgpt,claude}` using the conventions from `~/code/scripts/{chatcli,claudecli} backup`, add a command called "Copy Backup Path". When I select it from chatgpt.com or claude.com, it should copy `~/Documents/{chatgpt,claude}/File name of the chat.md`. This is where `{chatcli,claudecli} backup` save the file - using their conventions. Do not change the current backup directories - the raw backups stay where they are. This is just adding a command that appears in the command palette, nothing to do with the passive listening.
+
+<!-- codex resume 01a230ae-a9a9-7002-8b5d-f54912d7c0c4 # synced 2026-12-01T08:18:06.404Z -->
+
+## Since we back up my ChatGPT and Claude conversations at, 01 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+Since we back up my ChatGPT and Claude conversations at `~/Documents/{chatgpt,claude}` using the conventions from `~/code/scripts/{chatcli,claudecli} backup`, add a command called "Copy Backup Path". When I select it from chatgpt.com or claude.com, it should copy `~/Documents/{chatgpt,claude}/File name of the chat.md` which will be the location where the file will be stored, based on my conventions.
+
+<!-- codex resume 01a2307b-0786-7f72-a229-8f1ebf26f3f4 # synced 2026-12-01T07:21:41.780Z -->
 
 ## Automate Meet recording, 28 Nov 2026
 
@@ -168,6 +211,25 @@ but I spoke a lot after I resumed.
 Did the logs capture what happened and why? Could the logs be improved to enable such diagnostics in the future? Update if required. Rewrite history so that all the commits in this session and compressed into a single commit (including the prompts.md) and force-push.
 
 <!-- codex resume 01a21ff6-95ae-75d3-9ded-b0360a1c1248 -->
+
+## ~/code/scripts/chatcli backup --verbose still reports, 27 Nov 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=high
+-->
+
+`~/code/scripts/chatcli backup --verbose` still reports several stale and missing chats.
+What's the least I need to do to make sure that this doesn't happen? Specifically:
+A. Can capture and backup construction be improved? For example, could partial fragments be stitched together to get the full conversation reliably?
+B. Can reporting be improved, e.g. how many fragments are missing, which parts of the conversation, etc. to help explain why something is missing or stale? Better yet, to CONCISELY explain WHAT to do (a short tag with a legend at the bottom when `--verbose` is used might serve better than explaining everything in each line - I'd like the individual rows to be compact)
+Test as required.
+
+---
+
+Instead of adding an actio at the end, let's replace "stale", "missing", etc. with the action. For example, "reopen" (instead of OPEN), "scroll", "429", etc. and if no reason is known, stale / missing, is fine. (Or however is best.)
+
+<!-- codex resume 01a21c1a-82e2-7701-a9c8-9ff6ba60cffb # synced 2026-11-27T08:39:18.806Z -->
 
 ## Improve Claude backup, 24 Nov 2026
 
